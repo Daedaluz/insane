@@ -818,23 +818,32 @@ impl PhotoCraft {
             notes.push("dropped the selection (it limits the brush; Undo there brings it back)".into());
         }
         for c in self.alpha_channels(document)? {
-            let _ = self.run("channel.setVisible", json!({ "channel": c, "visible": false }));
+            if c.starts_with("filmscan ") && c.ends_with("(temporary)") {
+                // Left behind by an interrupted rebuild or export.
+                let _ = self.run("channel.delete", json!({ "channel": c }));
+                notes.push(format!("removed the leftover channel \"{c}\""));
+            } else {
+                let _ = self.run("channel.setVisible", json!({ "channel": c, "visible": false }));
+            }
         }
         self.run("layer.setProps", json!({ "layer": mask.id, "visible": true }))?;
         let _ = self.run("layer.layerMask.enabled", json!({ "layer": mask.id, "enabled": true }));
         // The green itself whole again (strokes meant for the mask may have erased or painted
         // it), then locked; the layer mask stays as it is.
         if mask.pixels {
-            self.run("layer.setProps", json!({ "layer": mask.id, "locks": position_lock() }))?;
+            // Setting locks changes only the ones named: the pixels must be unlocked by name.
+            self.run("layer.setProps", json!({ "layer": mask.id, "locks": { "position": true, "pixels": false } }))?;
             self.run("layer.select", json!({ "layer": mask.id }))?;
             self.run("edit.fill", json!({ "contents": "color", "color": "#00ff00", "target": "pixels" }))?;
             self.run("layer.setProps", json!({ "layer": mask.id, "locks": mask_layer_locks() }))?;
         }
         match reference {
             Reference::Scan => {
+                // The scan's layer by name, else the bottom layer (a renamed or older scan).
+                let base = src.layers.iter().find(|l| l.name == scan_layer).or(src.layers.last()).map(|l| l.id.clone());
                 for l in &src.layers {
                     let hide = l.visible && (l.name == INFRARED_VIEW || l.name.starts_with(results_prefix));
-                    let show = !l.visible && l.name == scan_layer;
+                    let show = !l.visible && Some(&l.id) == base.as_ref();
                     if hide || show {
                         self.run("layer.setProps", json!({ "layer": l.id, "visible": show }))?;
                     }
