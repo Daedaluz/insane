@@ -8,7 +8,7 @@ fn main() -> Result<(), String> {
     let d = pipeline::develop(&pipeline::Passes { width: w, height: h, color: load(&a[1]), infrared: Some(load(&a[2])) }, &Default::default());
     let out = std::path::Path::new(&a[5]);
     let icc = std::fs::read(format!("{}/.local/share/color/icc/silverfast/SFprofT (OpticFilm 8200i).icc", std::env::var("HOME").unwrap())).ok();
-    tiff::write(out, &tiff::Rgbi { red: &d.red, green: &d.green, blue: &d.blue, extra: vec![("Infrared", d.infrared.as_ref().unwrap())], icc: icc.as_deref(), dpi: 900.0, description: None }).map_err(|e| e.to_string())?;
+    tiff::write(out, &tiff::Rgbi { red: &d.red, green: &d.green, blue: &d.blue, extra: vec![("Infrared", d.infrared.as_ref().unwrap())], icc: icc.as_deref(), dpi: 900.0, description: None, meta: Default::default() }).map_err(|e| e.to_string())?;
     let t = std::time::Instant::now();
     let r = tiff::read_raw16(out).map_err(|e| e.to_string())?;
     let k = 3 + r.extra_names.iter().position(|n| n == "Infrared").ok_or("no Infrared name")?;

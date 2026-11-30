@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
     let d = pipeline::develop(&pipeline::Passes { width: w, height: h, color: load(&a[1]), infrared: Some(load(&a[2])) }, &Default::default());
     let ir = d.infrared.as_ref().unwrap();
     let out = std::path::Path::new(&a[5]);
-    tiff::write(out, &tiff::Rgbi { red: &d.red, green: &d.green, blue: &d.blue, extra: vec![("Infrared", ir)], icc: None, dpi: 900.0, description: None }).map_err(|e| e.to_string())?;
+    tiff::write(out, &tiff::Rgbi { red: &d.red, green: &d.green, blue: &d.blue, extra: vec![("Infrared", ir)], icc: None, dpi: 900.0, description: None, meta: Default::default() }).map_err(|e| e.to_string())?;
     let doc = pc.open(out)?;
     pc.ensure_dust_plugin()?;
     pc.run("layer.newFillLayer.solidColor", json!({ "color": "#00ff00" }))?;

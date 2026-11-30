@@ -14,7 +14,7 @@ use crate::ops::Plane;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaskSettings {
-    /// 1..100, default 70.
+    /// 1..100, default 90 (for an infrared with the picture taken out; about 70 without).
     pub sensitivity: f32,
     /// Largest speck radius, px at the scan's resolution.
     pub size: usize,
@@ -24,7 +24,7 @@ pub struct MaskSettings {
 
 impl Default for MaskSettings {
     fn default() -> Self {
-        MaskSettings { sensitivity: 70.0, size: 12, grow: 2 }
+        MaskSettings { sensitivity: 90.0, size: 12, grow: 2 }
     }
 }
 

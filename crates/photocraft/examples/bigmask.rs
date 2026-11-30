@@ -16,7 +16,7 @@ fn main() -> Result<(), String> {
     let (r, g, b, ir) = (up(&d.red, k), up(&d.green, k), up(&d.blue, k), up(d.infrared.as_ref().unwrap(), k));
     let out = std::path::Path::new(&a[6]);
     let t = std::time::Instant::now();
-    tiff::write(out, &tiff::Rgbi { red: &r, green: &g, blue: &b, extra: vec![("Infrared", &ir)], icc: None, dpi: 7200.0, description: None }).map_err(|e| e.to_string())?;
+    tiff::write(out, &tiff::Rgbi { red: &r, green: &g, blue: &b, extra: vec![("Infrared", &ir)], icc: None, dpi: 7200.0, description: None, meta: Default::default() }).map_err(|e| e.to_string())?;
     println!("wrote {}x{} in {:.1} s", r.w, r.h, t.elapsed().as_secs_f32());
     let mut pc = PhotoCraft::connect_or_launch()?;
     println!("PhotoCraft on port {}", pc.port());

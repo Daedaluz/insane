@@ -35,6 +35,7 @@ fn main() {
         extra: vec![("Infrared", &ir)],
         icc: icc.as_deref(), dpi,
         description: Some("RGB gamma 2.2; Infrared linear, aligned to the colour pass".into()),
+        meta: Default::default(),
     }).unwrap();
     println!("wrote {} in {:.0} ms", a[6], t.elapsed().as_secs_f64() * 1e3);
 }

@@ -12,7 +12,7 @@ fn main() -> Result<(), String> {
     let (w, h): (usize, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap());
     let d = pipeline::develop(&pipeline::Passes { width: w, height: h, color: load(&a[1]), infrared: Some(load(&a[2])) }, &Default::default());
     let out = std::path::Path::new(&a[5]);
-    tiff::write(out, &tiff::Rgbi { red: &d.red, green: &d.green, blue: &d.blue, extra: vec![("Infrared", d.infrared.as_ref().unwrap())], icc: None, dpi: 900.0, description: None }).map_err(|e| e.to_string())?;
+    tiff::write(out, &tiff::Rgbi { red: &d.red, green: &d.green, blue: &d.blue, extra: vec![("Infrared", d.infrared.as_ref().unwrap())], icc: None, dpi: 900.0, description: None, meta: Default::default() }).map_err(|e| e.to_string())?;
     let mut pc = PhotoCraft::connect_or_launch()?;
     let doc = pc.open(out)?;
     pc.name_background(&doc, "Scan")?;

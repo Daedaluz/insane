@@ -17,6 +17,10 @@ use rayon::prelude::*;
 
 use crate::ops::Plane;
 
+// EXIF tags craft-tiff has no names for.
+const COLOR_SPACE: u16 = 40961;
+const FILE_SOURCE: u16 = 41728;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("TIFF: {0}")]
@@ -36,6 +40,18 @@ pub struct Rgbi<'a> {
     pub icc: Option<&'a [u8]>,
     pub dpi: f64,
     pub description: Option<String>,
+    pub meta: Meta,
+}
+
+/// Who made the scan and when: Make, Model and DateTime in the main directory, and an EXIF
+/// block (File Source "film scanner", Date Time Digitized, Color Space) when any is given.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meta {
+    /// The scanner's maker and model, e.g. "Plustek", "OpticFilm 8200i".
+    pub make: Option<String>,
+    pub model: Option<String>,
+    /// When it was scanned, local time, as EXIF writes it: "2026:11:30 08:07:18".
+    pub scanned: Option<String>,
 }
 
 fn photoshop_resource(id: u16, data: &[u8], out: &mut Vec<u8>) {
@@ -125,6 +141,30 @@ pub fn encode(img: &Rgbi) -> Result<Vec<u8>, Error> {
     if let Some(d) = &img.description {
         ifd.set(tags::IMAGE_DESCRIPTION, Value::Ascii(d.clone()));
     }
+    let m = &img.meta;
+    if let Some(v) = &m.make {
+        ifd.set(tags::MAKE, Value::Ascii(v.clone()));
+    }
+    if let Some(v) = &m.model {
+        ifd.set(tags::MODEL, Value::Ascii(v.clone()));
+    }
+    if let Some(v) = &m.scanned {
+        ifd.set(tags::DATE_TIME, Value::Ascii(v.clone()));
+    }
+    if m.make.is_some() || m.model.is_some() || m.scanned.is_some() {
+        let mut exif = IfdBuilder::new();
+        exif.set(tags::EXIF_VERSION, Value::Undefined(b"0232".to_vec()));
+        if let Some(v) = &m.scanned {
+            exif.set(tags::DATE_TIME_DIGITIZED, Value::Ascii(v.clone()));
+        }
+        // 1: a film scanner (EXIF's File Source).
+        exif.set(FILE_SOURCE, Value::Undefined(vec![1]));
+        // Uncalibrated: the colours are described by the embedded profile, not sRGB.
+        exif.set(COLOR_SPACE, Value::Short(vec![if img.icc.is_some() { 0xFFFF } else { 1 }]));
+        exif.set(tags::PIXEL_X_DIMENSION, Value::Long(vec![w as u32]));
+        exif.set(tags::PIXEL_Y_DIMENSION, Value::Long(vec![h as u32]));
+        ifd.set_child(tags::EXIF_IFD, exif);
+    }
     ifd.set_image(ImageData::Strips { rows_per_strip: rows_per_strip as u32, strips });
     TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).map_err(|e| Error::Tiff(e.to_string()))
 }
@@ -150,6 +190,8 @@ pub struct Raw16 {
     /// The embedded ICC profile (tag 34675) and the description (270), if any.
     pub icc: Option<Vec<u8>>,
     pub description: Option<String>,
+    /// Make, Model and DateTime, if the file has them.
+    pub meta: Meta,
 }
 
 impl Raw16 {
@@ -255,7 +297,9 @@ fn read_raw16_bytes(b: &[u8], path: &std::path::Path) -> Result<Raw16, Error> {
     let names = extra_names(&b, le);
     let dpi = tags.get(&282).filter(|v| v.len() >= 2 && v[1] != 0).map(|v| v[0] as f64 / v[1] as f64);
     let (icc, description) = (tag_bytes(&b, le, 34675), tag_bytes(&b, le, 270).map(|d| String::from_utf8_lossy(&d).trim_end_matches('\0').to_string()));
-    Ok(Raw16 { width: w, height: h, samples: spp, data, dpi, extra_names: names, icc, description })
+    let text = |tag: u16| tag_bytes(&b, le, tag).map(|d| String::from_utf8_lossy(&d).trim_end_matches('\0').to_string()).filter(|s| !s.is_empty());
+    let meta = Meta { make: text(271), model: text(272), scanned: text(306) };
+    Ok(Raw16 { width: w, height: h, samples: spp, data, dpi, extra_names: names, icc, description, meta })
 }
 
 /// The raw bytes of a BYTE/ASCII/UNDEFINED tag in the first IFD.
@@ -323,6 +367,18 @@ fn extra_names(b: &[u8], le: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn meta_round_trip() {
+        let p = Plane::new(8, 4);
+        let meta = Meta { make: Some("Plustek".into()), model: Some("OpticFilm 8200i".into()), scanned: Some("2026:11:30 08:07:18".into()) };
+        let bytes = encode(&Rgbi { red: &p, green: &p, blue: &p, extra: vec![], icc: None, dpi: 1800.0, description: None, meta: meta.clone() }).unwrap();
+        let path = std::env::temp_dir().join(format!("filmscan-meta-{}.tif", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let r = read_raw16(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(r.meta, meta);
+    }
+
     use super::*;
 
     #[test]
@@ -330,7 +386,7 @@ mod tests {
         let (w, h) = (37, 23);
         let mk = |k: f32| Plane { w, h, px: (0..w * h).map(|i| ((i as f32 * k) % 1.0)).collect() };
         let (r, g, b, ir) = (mk(0.013), mk(0.029), mk(0.041), mk(0.007));
-        let bytes = encode(&Rgbi { red: &r, green: &g, blue: &b, extra: vec![("Infrared", &ir)], icc: None, dpi: 1800.0, description: None }).unwrap();
+        let bytes = encode(&Rgbi { red: &r, green: &g, blue: &b, extra: vec![("Infrared", &ir)], icc: None, dpi: 1800.0, description: None, meta: Default::default() }).unwrap();
         let back = read_raw16_bytes(&bytes, std::path::Path::new("x")).unwrap();
         assert_eq!((back.width, back.height, back.samples, back.dpi), (w, h, 4, Some(1800.0)));
         assert_eq!(back.extra_names, vec!["Infrared".to_string()]);
@@ -372,6 +428,6 @@ pub fn transform_file(path: &std::path::Path, g: Geometry) -> Result<(usize, usi
         Some(d) if !d.is_empty() => format!("{d}; {what}"),
         _ => what,
     });
-    write(path, &Rgbi { red: &out[0], green: &out[1], blue: &out[2], extra, icc: r.icc.as_deref(), dpi: r.dpi.unwrap_or(0.0).max(1.0), description })?;
+    write(path, &Rgbi { red: &out[0], green: &out[1], blue: &out[2], extra, icc: r.icc.as_deref(), dpi: r.dpi.unwrap_or(0.0).max(1.0), description, meta: r.meta.clone() })?;
     Ok((out[0].w, out[0].h))
 }

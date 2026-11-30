@@ -16,6 +16,6 @@ fn main() {
     let mut extra: Vec<(&str, &filmscan_core::ops::Plane)> = vec![("Infrared", &fixed)];
     extra.extend(others.iter().map(|(n, p)| (n.as_str(), p)));
     let desc = r.description.clone().map(|d| format!("{d}; infrared realigned"));
-    tiff::write(std::path::Path::new(&a[2]), &tiff::Rgbi { red: &red, green: &green, blue: &blue, extra, icc: r.icc.as_deref(), dpi: r.dpi.unwrap_or(7200.0), description: desc }).unwrap();
+    tiff::write(std::path::Path::new(&a[2]), &tiff::Rgbi { red: &red, green: &green, blue: &blue, extra, icc: r.icc.as_deref(), dpi: r.dpi.unwrap_or(7200.0), description: desc, meta: r.meta.clone() }).unwrap();
     println!("wrote {}", a[2]);
 }

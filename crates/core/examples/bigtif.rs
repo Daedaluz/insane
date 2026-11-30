@@ -7,5 +7,5 @@ fn main() {
     let (w, h, k): (usize, usize, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap());
     let d = pipeline::develop(&pipeline::Passes { width: w, height: h, color: load(&a[1]), infrared: Some(load(&a[2])) }, &Default::default());
     let (r, g, b, ir) = (up(&d.red, k), up(&d.green, k), up(&d.blue, k), up(d.infrared.as_ref().unwrap(), k));
-    tiff::write(std::path::Path::new(&a[6]), &tiff::Rgbi { red: &r, green: &g, blue: &b, extra: vec![("Infrared", &ir)], icc: None, dpi: 7200.0, description: None }).unwrap();
+    tiff::write(std::path::Path::new(&a[6]), &tiff::Rgbi { red: &r, green: &g, blue: &b, extra: vec![("Infrared", &ir)], icc: None, dpi: 7200.0, description: None, meta: Default::default() }).unwrap();
 }

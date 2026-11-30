@@ -1,4 +1,4 @@
-//! usage: irview <scan.tif> <out.ppm> <cx> <cy> <size> <sensitivity>: infrared (stretched) | red | mask on infrared.
+//! usage: irmask <scan.tif> <out.ppm> <cx> <cy> <size> <sensitivity>: infrared (stretched) | red | mask on infrared.
 use filmscan_core::{dust, ops::Plane, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();

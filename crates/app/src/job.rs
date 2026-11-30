@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-use filmscan_core::{dust, frame, ops::Orientation, ops::Plane, pipeline, tiff};
+use filmscan_core::{dust, exposure, frame, ops::Orientation, ops::Plane, pipeline, tiff};
 use filmscan_photocraft::{PhotoCraft, exchange_dir};
 use filmscan_sane::{Sane, Value};
 
@@ -21,6 +21,10 @@ pub struct Settings {
     /// Exposure, % (100–400), from the driver's exposure option.
     pub exposure: u32,
     pub infrared: bool,
+    /// Which channels of the infrared pass (red, green, blue lines) make the infrared.
+    pub ir_channels: [bool; 3],
+    /// Take the picture out of the infrared (so dark parts are not taken for dust).
+    pub picture_out: bool,
     /// ICC profile to embed (the SilverFast profile for the film type), or none.
     pub profile: Option<PathBuf>,
     /// Extra clockwise quarter turns, on top of righting the scanner's upside-down frame.
@@ -51,6 +55,9 @@ pub enum Msg {
     Caps(Result<Caps, String>),
     /// A quick scan finished (its preview was sent).
     QuickDone,
+    /// How the colour pass's exposure fitted: the check, the exposure it was scanned at and the
+    /// one suggested.
+    Exposure { check: exposure::Check, at: u32, suggested: u32 },
     /// The scan was cropped in PhotoCraft.
     Cropped,
     /// A dust-mask rebuild finished (successfully or not).
@@ -132,6 +139,16 @@ fn open_scan(path: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result
     };
     // The file is already turned as it should be: made at the current setting.
     send(Msg::Preview { w: pw, h: ph, rgba, full_w: r.w, full_h: r.h, frame: found });
+    // Film Scan's own scans say their exposure ("…, exposure 400%, …").
+    let at = raw.description.as_deref().and_then(|d| d.split("exposure ").nth(1)).and_then(|t| t.split('%').next()).and_then(|n| n.trim().parse::<u32>().ok());
+    if let Some(at) = at {
+        report_exposure([&r, &g, &b], found.as_ref(), at, (100, 400), send);
+    }
+    if ir.is_some() && !raw.description.as_deref().is_some_and(|d| d.contains("picture taken out of the infrared")) {
+        send(Msg::Log(
+            "This scan's infrared still shows the picture (made before Film Scan took it out): dark parts may be taken for dust; a sensitivity around 70 suits it".into(),
+        ));
+    }
     let dpi = raw.dpi.filter(|d| *d > 50.0).map(|d| d.round() as u32).unwrap_or(s.dpi);
     send(Msg::Log(format!(
         "Opened {}: {} × {} px, {dpi} dpi{}",
@@ -572,6 +589,25 @@ fn pick_device(sane: &Sane, chosen: &Option<String>) -> Result<String, String> {
         .ok_or_else(|| "No OpticFilm scanner found. Is it plugged in and switched on?".to_string())
 }
 
+/// Checks the developed colour inside `found` (the picture) and reports it: a message for the
+/// Scan tab and a line in the log when it is too bright or has room to spare.
+fn report_exposure(rgb: [&Plane; 3], found: Option<&frame::Frame>, at: u32, range: (u32, u32), send: &dyn Fn(Msg)) {
+    let area = found.map(|f| {
+        let (x, y, w, h, _) = f.crop_rect();
+        (x.max(0) as usize, y.max(0) as usize, w.max(1) as usize, h.max(1) as usize)
+    });
+    let check = exposure::check(rgb[0], rgb[1], rgb[2], 2.2, area);
+    let suggested = check.suggest(at, range.0, range.1);
+    if check.too_bright() {
+        send(Msg::Log(format!(
+            "Exposure {at}%: {:.1}% of the picture clipped{}; try {suggested}%",
+            check.clipped * 100.0,
+            if check.overflow > 0.0002 { ", with green edges where the sensor overflowed" } else { "" }
+        )));
+    }
+    send(Msg::Exposure { check, at, suggested });
+}
+
 /// A quick look: one colour pass at the lowest resolution, shown in the preview only (nothing
 /// is saved or opened). For checking framing and orientation before the real scan.
 pub fn spawn_quick(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
@@ -599,8 +635,9 @@ pub fn spawn_quick(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repain
                 set("depth", Value::Number(d.min(16) as f64))?;
             }
             set("resolution", Value::Number(lowest))?;
-            if let Some((lo, hi)) = caps.exposure {
-                set("exposure", Value::Number(s.exposure.clamp(lo, hi) as f64))?;
+            let at = caps.exposure.map(|(lo, hi)| s.exposure.clamp(lo, hi));
+            if let Some(e) = at {
+                set("exposure", Value::Number(e as f64))?;
             }
             let img = dev.scan(&cancel, |f| send(Msg::Progress(f.min(1.0) * 0.9))).map_err(|e| e.to_string())?;
             drop(dev);
@@ -614,7 +651,11 @@ pub fn spawn_quick(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repain
             for i in 0..lum.px.len() {
                 lum.px[i] = (d.red.px[i] + d.green.px[i] + d.blue.px[i]) / 3.0;
             }
-            send(Msg::Preview { w: pw, h: ph, rgba, full_w: d.red.w, full_h: d.red.h, frame: frame::detect(&lum) });
+            let found = frame::detect(&lum);
+            send(Msg::Preview { w: pw, h: ph, rgba, full_w: d.red.w, full_h: d.red.h, frame: found });
+            if let (Some(at), Some(range)) = (at, caps.exposure) {
+                report_exposure([&d.red, &d.green, &d.blue], found.as_ref(), at, range, &send);
+            }
             send(Msg::Log(format!("Quick scan at {lowest:.0} dpi: {} × {} px (not saved)", d.red.w, d.red.h)));
             Ok(())
         })();
@@ -625,10 +666,35 @@ pub fn spawn_quick(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repain
     });
 }
 
+/// A maker's name as SANE gives it, made readable: "PLUSTEK" → "Plustek" (short ones such as
+/// "HP" stay as they are).
+fn maker_name(v: &str) -> String {
+    let v = v.trim();
+    if v.len() > 3 && v.chars().all(|c| !c.is_lowercase()) {
+        let mut c = v.chars();
+        c.next().map(|f| f.to_string() + &c.as_str().to_lowercase()).unwrap_or_default()
+    } else {
+        v.to_string()
+    }
+}
+
+/// The local time in `date`'s format, or None.
+fn local_time(format: &str) -> Option<String> {
+    let o = std::process::Command::new("date").arg(format!("+{format}")).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
 fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     send(Msg::Stage("Opening the scanner".into()));
     let sane = Sane::init().map_err(|e| e.to_string())?;
     let dev_name = pick_device(&sane, &s.device)?;
+    // For the file: the scanner's maker and model as SANE names them, and when the scan began.
+    let info = sane.devices().ok().and_then(|d| d.into_iter().find(|d| d.name == dev_name));
+    let meta = tiff::Meta {
+        make: info.as_ref().map(|i| maker_name(&i.vendor)).filter(|v| !v.is_empty()),
+        model: info.as_ref().map(|i| i.model.trim().to_string()).filter(|v| !v.is_empty()),
+        scanned: local_time("%Y:%m:%d %H:%M:%S"),
+    };
     let dev = sane.open(&dev_name).map_err(|e| e.to_string())?;
     let caps = read_caps(&dev_name, &dev);
     let color_source = caps.color_source.clone();
@@ -687,7 +753,7 @@ fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf,
     let d = pipeline::develop(
         &pipeline::Passes { width: w, height: h, color: raw[0].data.clone(), infrared },
         // The scanner's frame is upside down: a half turn, then the user's turns and flips.
-        &pipeline::Develop { orientation: develop_orientation(s.orientation), ..Default::default() },
+        &pipeline::Develop { orientation: develop_orientation(s.orientation), ir_channels: s.ir_channels, picture_out: s.picture_out, dpi: s.dpi as f64, ..Default::default() },
     );
     if let Some(a) = &d.alignment {
         let (dx, dy) = a.transform.apply(w as f64 / 2.0, h as f64 / 2.0);
@@ -699,6 +765,9 @@ fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf,
             a.tiles_total,
             a.residual
         )));
+    }
+    if let Some(f) = d.picture_out {
+        send(Msg::Log(format!("Picture taken out of the infrared (under the darkest parts {:.0}% of it came through)", f * 100.0)));
     }
     let (pw, ph, rgba) = preview(&d.red, &d.green, &d.blue);
     // The suggested crop: from the infrared (the mount is black there, the film bright), else
@@ -714,6 +783,9 @@ fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf,
         }
     };
     send(Msg::Preview { w: pw, h: ph, rgba, full_w: d.red.w, full_h: d.red.h, frame: found });
+    if let Some((lo, hi)) = caps.exposure {
+        report_exposure([&d.red, &d.green, &d.blue], found.as_ref(), s.exposure.clamp(lo, hi), (lo, hi), send);
+    }
     send(Msg::Progress(0.7));
 
     std::fs::create_dir_all(&s.folder).map_err(|e| e.to_string())?;
@@ -736,13 +808,23 @@ fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf,
             icc: icc.as_deref(),
             dpi: s.dpi as f64,
             description: Some(format!(
-                "OpticFilm 8200i, {} dpi, exposure {}%, turned {}°{}; RGB gamma 2.2{}",
+                "{}, {} dpi, exposure {}%, turned {}°{}; RGB gamma 2.2{}{}",
+                meta.model.as_deref().unwrap_or("Film scanner"),
                 s.dpi,
                 s.exposure,
                 90 * s.orientation.quarters as u32,
                 if s.orientation.mirror { " and mirrored" } else { "" },
-                if s.infrared { "; Infrared linear, aligned to the colour pass" } else { "" }
+                if !s.infrared {
+                    String::new()
+                } else if s.ir_channels.iter().all(|&c| c) || !s.ir_channels.iter().any(|&c| c) {
+                    "; Infrared linear, aligned to the colour pass".into()
+                } else {
+                    let names: Vec<&str> = ["red", "green", "blue"].iter().zip(s.ir_channels).filter(|(_, c)| *c).map(|(n, _)| *n).collect();
+                    format!("; Infrared linear (from the pass's {}), aligned to the colour pass", names.join(" and "))
+                },
+                if d.picture_out.is_some() { "; picture taken out of the infrared" } else { "" }
             )),
+            meta,
         },
     )
     .map_err(|e| e.to_string())?;

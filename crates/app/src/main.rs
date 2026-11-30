@@ -80,6 +80,9 @@ struct App {
     caps_busy: bool,
     /// The preview is a quick scan: no document behind it.
     quick: bool,
+    /// How the last scan's exposure fitted: the check, the exposure it was made at, the
+    /// suggestion.
+    exposure_check: Option<(filmscan_core::exposure::Check, u32, u32)>,
     settings: Settings,
     profiles: Vec<(String, PathBuf)>,
     profile_ix: Option<usize>,
@@ -139,16 +142,19 @@ impl App {
             caps: None,
             caps_busy: false,
             quick: false,
+            exposure_check: None,
             settings: Settings {
                 dpi: 1800,
                 exposure: 100,
                 infrared: true,
+                ir_channels: [true; 3],
+                picture_out: true,
                 profile: profile_ix.map(|i| profiles[i].1.clone()),
                 orientation: Default::default(),
                 folder: home().join("Pictures/Scans"),
                 name: next_name(),
                 device: None,
-                sensitivity: 70.0,
+                sensitivity: 90.0,
                 open_in_photocraft: true,
             },
             profiles,
@@ -397,6 +403,7 @@ impl App {
                     self.preview_src = Some((w, h, rgba));
                     self.refresh_preview();
                 }
+                Msg::Exposure { check, at, suggested } => self.exposure_check = Some((check, at, suggested)),
                 Msg::Cropped => {}
                 Msg::Sources(..) | Msg::SourcesUnchanged | Msg::Devices(_) | Msg::Caps(_) => {}
                 Msg::QuickDone => {
@@ -832,6 +839,24 @@ impl App {
                     }
                 }
                 ui.end_row();
+                if let Some((check, at, suggested)) = self.exposure_check {
+                    if let Some((text, warn)) = exposure_note(&check, at, suggested) {
+                        ui.label("");
+                        ui.vertical(|ui| {
+                            let color = if warn { egui::Color32::from_rgb(240, 170, 60) } else { ui.visuals().weak_text_color() };
+                            ui.label(egui::RichText::new(text).small().color(color));
+                            // Only a step the right way: a scan opened from the folder may be from a
+                            // higher exposure than the one now set.
+                            let helps = if warn { self.settings.exposure > suggested } else { self.settings.exposure < suggested };
+                            if helps
+                                && ui.small_button(format!("Use {suggested}%")).on_hover_text("Sets the exposure; a quick scan checks it").clicked()
+                            {
+                                self.settings.exposure = suggested;
+                            }
+                        });
+                        ui.end_row();
+                    }
+                }
                 ui.label("Orientation");
                 ui.horizontal(|ui| {
                     if icons::button(ui, icons::Icon::TurnLeft).on_hover_text("Turn 90° left").clicked() {
@@ -866,6 +891,22 @@ impl App {
                 ui.label("Infrared");
                 let has_ir = caps.as_ref().is_none_or(|c| c.ir_source.is_some());
                 ui.add_enabled(has_ir, egui::Checkbox::new(&mut self.settings.infrared, if has_ir { "An infrared pass, for dust" } else { "An infrared pass (this scanner has none)" }));
+                ui.end_row();
+                ui.label("");
+                ui.add_enabled_ui(has_ir && self.settings.infrared, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("From").small());
+                        let on = self.settings.ir_channels.iter().filter(|&&c| c).count();
+                        for (k, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+                            // The last one chosen stays: the infrared needs at least one.
+                            let keep = on == 1 && self.settings.ir_channels[k];
+                            ui.add_enabled(!keep, egui::Checkbox::new(&mut self.settings.ir_channels[k], name))
+                                .on_hover_text("The infrared pass comes through the sensor's red, green and blue lines; the infrared is the average of those chosen. Leave out one that is noisy or shows the picture.");
+                        }
+                    });
+                    ui.checkbox(&mut self.settings.picture_out, "Take the picture out of the infrared")
+                        .on_hover_text("The film's dark parts show faintly in the infrared and get taken for dust (trees, corners, edges). This divides out what the colour predicts there, so mostly dust is left. Off: the infrared as scanned.");
+                });
                 ui.end_row();
                 ui.label("Film profile");
                 let text = self.profile_ix.map(|i| self.profiles[i].0.clone()).unwrap_or_else(|| "None".into());
@@ -1073,5 +1114,25 @@ fn main() {
     }) {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// What the Scan tab says about the last scan's exposure (and whether it is a warning), or
+/// nothing when it fitted.
+fn exposure_note(c: &filmscan_core::exposure::Check, at: u32, suggested: u32) -> Option<(String, bool)> {
+    if c.too_bright() {
+        let mut t = format!("At {at}%, {:.1}% of the picture is clipped to white", c.clipped * 100.0);
+        if c.overflow > 0.0002 {
+            t += ", and the sensor overflowed: dark edges against the bright parts turn green";
+        }
+        t += &format!(". Try {suggested}%");
+        if c.bright >= 0.995 {
+            t += ", then a quick scan again to check";
+        }
+        Some((t + ".", true))
+    } else if suggested >= at + 30 {
+        Some((format!("At {at}% the brightest parts reach {:.0}%: up to {suggested}% would still fit.", c.bright * 100.0), false))
+    } else {
+        None
     }
 }
