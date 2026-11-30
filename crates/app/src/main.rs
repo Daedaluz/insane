@@ -123,6 +123,8 @@ struct App {
     sources_key: Option<(String, u64)>,
     /// The infrared view layer is on (as far as this window switched it).
     show_infrared: bool,
+    /// What shows under the mask when it is made ready to paint.
+    paint_over: filmscan_photocraft::Reference,
     remask_pending: Option<f32>,
     /// The running job is Remove dust (keeps the scan's name).
     removing: bool,
@@ -175,6 +177,7 @@ impl App {
             remask_target: RemaskTarget::Auto,
             within_selection: false,
             show_infrared: false,
+            paint_over: Default::default(),
             sources: None,
             fill_base: job::Base::Merged,
             fill_masks: Vec::new(),
@@ -987,6 +990,34 @@ impl App {
         }
         ui.add_space(10.0);
         ui.label(egui::RichText::new("By hand").strong());
+        ui.label(
+            egui::RichText::new(
+                "Sets PhotoCraft up to paint the mask: the mask layer shown and selected, its mask the paint \
+                 target, no selection, white on black.",
+            )
+            .small(),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Paint over");
+            ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Scan, "Scan")
+                .on_hover_text("The scan as it is: the infrared view and the Dust removed layers are hidden, so the dust shows");
+            ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Infrared, "Infrared")
+                .on_hover_text("The infrared view, right under the mask: the dust as the infrared sees it");
+        });
+        let has_doc = self.sources.is_some() || self.last_doc.is_some();
+        if ui
+            .add_enabled(!busy && has_doc, egui::Button::new("Ready to paint"))
+            .on_hover_text("Fixes a PhotoCraft state where painting seems to do nothing (another layer, channel or selection targeted)")
+            .clicked()
+        {
+            let doc = self.sources.as_ref().map(|s| s.document.clone()).or(self.last_doc.clone());
+            if let Some(doc) = doc {
+                self.show_infrared = self.paint_over == filmscan_photocraft::Reference::Infrared;
+                let ctx = self.ctx.clone();
+                job::spawn_ready_to_paint(doc, self.remask_layer(), self.paint_over, self.side.0.clone(), move || ctx.request_repaint());
+            }
+        }
+        ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
                 "For hairs and scratches the infrared missed: a new, empty mask layer to paint white over them \

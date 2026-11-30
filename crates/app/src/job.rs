@@ -182,6 +182,13 @@ fn open_scan(path: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result
             Some(_) => {
                 pc.activate(&name)?;
                 send(Msg::Log(format!("PhotoCraft: \"{name}\" was open already; switched to it")));
+                // It may be turned, mirrored or cropped there and not saved: show it as it is
+                // there, so the buttons here act on what the preview shows.
+                match preview_from_photocraft(&mut pc, &name) {
+                    Ok(Some(m)) => send(m),
+                    Ok(None) => {}
+                    Err(e) => send(Msg::Log(format!("The preview is of the file, which may differ from PhotoCraft's copy: {e}"))),
+                }
                 name
             }
             None => {
@@ -194,6 +201,42 @@ fn open_scan(path: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result
     }
     send(Msg::Progress(1.0));
     Ok(path.to_path_buf())
+}
+
+/// The preview and suggested crop of `document` as PhotoCraft holds it now (Msg::Preview), from
+/// a small copy. None for large documents: their turns, mirrors and crops are made in the file,
+/// so it shows what PhotoCraft has.
+fn preview_from_photocraft(pc: &mut PhotoCraft, document: &str) -> Result<Option<Msg>, String> {
+    let (w, h) = pc.document_size(document)?;
+    if w * h > LARGE_PIXELS {
+        return Ok(None);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let (file, _) = pc.preview_tiff(document, 1600, MASK_LAYER, &format!("filmscan-preview-{stamp}.tif"))?;
+    let channels = pc.alpha_channels(document)?;
+    let raw = tiff::read_raw16(&file).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&file);
+    let raw = raw?;
+    if raw.samples < 3 {
+        return Err("PhotoCraft's copy is not RGB".into());
+    }
+    let (r, g, b) = (raw.plane(0), raw.plane(1), raw.plane(2));
+    let ir = channels.iter().position(|c| c == "Infrared").filter(|k| 3 + k < raw.samples).map(|k| raw.plane(3 + k));
+    let found = match &ir {
+        Some(ir) => frame::detect(ir),
+        None => {
+            let mut lum = Plane::new(r.w, r.h);
+            for i in 0..lum.px.len() {
+                lum.px[i] = (r.px[i] + g.px[i] + b.px[i]) / 3.0;
+            }
+            frame::detect(&lum)
+        }
+    };
+    // The frame in the full document's pixels.
+    let (kx, ky) = (w as f64 / r.w as f64, h as f64 / r.h as f64);
+    let frame = found.map(|f| frame::Frame { cx: (f.cx + 0.5) * kx - 0.5, cy: (f.cy + 0.5) * ky - 0.5, w: f.w * kx, h: f.h * ky, angle: f.angle });
+    let (pw, ph, rgba) = preview(&r, &g, &b);
+    Ok(Some(Msg::Preview { w: pw, h: ph, rgba, full_w: w as usize, full_h: h as usize, frame }))
 }
 
 /// The scans in `folder` (TIFFs), newest first.
@@ -282,6 +325,29 @@ pub fn spawn_show_infrared(document: String, under: Option<serde_json::Value>, o
             })
         })();
         let _ = tx.send(Msg::Log(r.unwrap_or_else(|e| e)));
+        repaint();
+    });
+}
+
+/// Makes the scan's mask layer ready to paint in PhotoCraft (see
+/// [`PhotoCraft::ready_to_paint`]), with `reference` under it.
+pub fn spawn_ready_to_paint(document: String, mask: Option<serde_json::Value>, reference: filmscan_photocraft::Reference, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        let r = (|| -> Result<String, String> {
+            let mut pc = PhotoCraft::connect_or_launch()?;
+            let notes = pc.ready_to_paint(&document, mask.as_ref(), reference, SCAN_LAYER, "Dust removed")?;
+            let under = match reference {
+                filmscan_photocraft::Reference::Scan => "the scan",
+                filmscan_photocraft::Reference::Infrared => "the infrared",
+            };
+            let mut t = format!("PhotoCraft: \"{document}\" is ready to paint the dust mask over {under} (white = dust, black = keep)");
+            for n in notes {
+                t += "; ";
+                t += &n;
+            }
+            Ok(t)
+        })();
+        let _ = tx.send(Msg::Log(r.unwrap_or_else(|e| format!("Not ready to paint: {e}"))));
         repaint();
     });
 }

@@ -95,6 +95,13 @@ fn position_lock() -> Value {
     json!({ "position": true })
 }
 
+/// Locks for the green mask layers: the position, and their pixels (the green), so that a
+/// brush or Eraser meant for the mask cannot make a hole in the green when the layer itself is
+/// targeted; strokes then are refused there instead, and the layer mask can still be painted.
+fn mask_layer_locks() -> Value {
+    json!({ "position": true, "pixels": true })
+}
+
 /// What a document offers to fill from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FillSources {
@@ -103,6 +110,16 @@ pub struct FillSources {
     pub layers: Vec<LayerInfo>,
     pub channels: Vec<String>,
     pub has_selection: bool,
+}
+
+/// What shows under the mask layer while its mask is painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reference {
+    /// The scan itself (the dust as it looks).
+    #[default]
+    Scan,
+    /// The infrared view layer (the dust as the infrared sees it).
+    Infrared,
 }
 
 /// The image a fill works on.
@@ -342,6 +359,44 @@ impl PhotoCraft {
             std::thread::sleep(Duration::from_millis(100));
         }
         path.is_file().then_some(path.clone()).ok_or_else(|| format!("PhotoCraft did not write {}", path.display()))
+    }
+
+    /// Writes a small copy of `document` as it is now in PhotoCraft (turned, mirrored, cropped,
+    /// edited), at most `max_side` px on its long side, without the mask and view layers
+    /// (`mask_layer` and its passes, the green layers, the infrared view), with the alpha
+    /// channels. Through a temporary copy, so the document is not changed. For a preview that
+    /// matches what PhotoCraft holds when it differs from the file. Returns the file and the
+    /// document's full size.
+    pub fn preview_tiff(&mut self, document: &str, max_side: u64, mask_layer: &str, file_name: &str) -> Result<(PathBuf, (u64, u64)), String> {
+        self.activate(document)?;
+        let (w, h) = self.document_size(document)?;
+        let k = (max_side as f64 / w.max(h) as f64).min(1.0);
+        let (pw, ph) = (((w as f64 * k).round() as u64).max(1), ((h as f64 * k).round() as u64).max(1));
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let copy = format!("filmscan preview {stamp}");
+        self.run("image.duplicate", json!({ "name": copy }))?;
+        let ci = self.require(&copy)?;
+        if self.active_index()? != ci {
+            self.run("document.activate", json!({ "document": ci }))?;
+        }
+        let path = self.write_root.join(file_name);
+        let _ = std::fs::remove_file(&path);
+        let r = (|| -> Result<(), String> {
+            self.hide_helper_layers(&copy, mask_layer)?;
+            self.run("image.imageSize", json!({ "width": pw, "height": ph, "units": "px" }))?;
+            self.run("layer.flattenImage", json!({}))?;
+            self.call("app.save", json!({ "path": file_name, "tiffCompression": "none", "tiffTransparency": false }))?;
+            Ok(())
+        })();
+        let closed = self.close_own(&copy);
+        let _ = self.activate(document);
+        r?;
+        closed?;
+        let start = Instant::now();
+        while !path.is_file() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        path.is_file().then_some((path.clone(), (w, h))).ok_or_else(|| format!("PhotoCraft did not write {}", path.display()))
     }
 
     /// Puts `image` (a file the size of `target`, with a name no open document has) on a new
@@ -736,12 +791,69 @@ impl PhotoCraft {
             self.run("layer.layerMask.delete", json!({ "layer": id.clone() }))?;
         }
         self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
-        self.run("layer.setProps", json!({ "layer": id.clone(), "name": layer, "opacity": 0.7, "locks": position_lock() }))?;
+        self.run("layer.setProps", json!({ "layer": id.clone(), "name": layer, "opacity": 0.7, "locks": mask_layer_locks() }))?;
         self.run("layer.setLabelColor", json!({ "layer": id.clone(), "color": MASK_LABEL }))?;
         let _ = self.run("layer.select", json!({ "layer": id }));
         let _ = self.run("channel.target", json!({ "channel": "mask" }));
         let _ = self.run("tools.setColors", json!({ "foreground": "#ffffff", "background": "#000000" }));
         Ok(kept)
+    }
+
+    /// Puts `document` into a state where painting changes the dust mask: the mask layer
+    /// (`mask`, else the first green mask layer) shown, its green filled whole again and locked,
+    /// selected, its mask on and the paint target, no selection clipping the brush, the alpha channels hidden, white on black.
+    /// `reference` is what shows under the mask: the scan with the fill results
+    /// (`results_prefix`…) and the infrared view hidden, or the infrared view right under the
+    /// mask. Returns notes on what was changed that the user may not expect.
+    pub fn ready_to_paint(&mut self, document: &str, mask: Option<&Value>, reference: Reference, scan_layer: &str, results_prefix: &str) -> Result<Vec<String>, String> {
+        let i = self.activate(document)?;
+        let src = self.fill_sources(document)?;
+        let mask = match mask.and_then(|m| src.layers.iter().find(|l| &l.id == m)) {
+            Some(l) => l.clone(),
+            None => src.layers.iter().find(|l| l.is_mask_layer()).cloned().ok_or("there is no mask layer to paint: build a mask first")?,
+        };
+        let mut notes = Vec::new();
+        if src.has_selection {
+            self.run("select.deselect", json!({}))?;
+            notes.push("dropped the selection (it limits the brush; Undo there brings it back)".into());
+        }
+        for c in self.alpha_channels(document)? {
+            let _ = self.run("channel.setVisible", json!({ "channel": c, "visible": false }));
+        }
+        self.run("layer.setProps", json!({ "layer": mask.id, "visible": true }))?;
+        let _ = self.run("layer.layerMask.enabled", json!({ "layer": mask.id, "enabled": true }));
+        // The green itself whole again (strokes meant for the mask may have erased or painted
+        // it), then locked; the layer mask stays as it is.
+        if mask.pixels {
+            self.run("layer.setProps", json!({ "layer": mask.id, "locks": position_lock() }))?;
+            self.run("layer.select", json!({ "layer": mask.id }))?;
+            self.run("edit.fill", json!({ "contents": "color", "color": "#00ff00", "target": "pixels" }))?;
+            self.run("layer.setProps", json!({ "layer": mask.id, "locks": mask_layer_locks() }))?;
+        }
+        match reference {
+            Reference::Scan => {
+                for l in &src.layers {
+                    let hide = l.visible && (l.name == INFRARED_VIEW || l.name.starts_with(results_prefix));
+                    let show = !l.visible && l.name == scan_layer;
+                    if hide || show {
+                        self.run("layer.setProps", json!({ "layer": l.id, "visible": show }))?;
+                    }
+                }
+            }
+            Reference::Infrared => self.show_channel_layer_under(document, "Infrared", INFRARED_VIEW, Some(&mask.id), true)?,
+        }
+        self.run("layer.select", json!({ "layer": mask.id }))?;
+        self.run("channel.target", json!({ "channel": "mask" }))?;
+        let _ = self.run("tools.setColors", json!({ "foreground": "#ffffff", "background": "#000000" }));
+        let state = self.run("document.inspect", json!({ "document": i }))?;
+        let target = &state["channels"]["target"]["kind"];
+        if target != "layerMask" {
+            return Err(format!("PhotoCraft did not make the mask the paint target (it is {target})"));
+        }
+        if !state["channels"]["quickMask"].is_null() {
+            notes.push("Quick Mask is on: press Q in PhotoCraft to leave it".into());
+        }
+        Ok(notes)
     }
 
     /// Green mask layers and view layers must not reach the picture LaMa sees: hides every
@@ -838,7 +950,7 @@ impl PhotoCraft {
                 if info.label != MASK_LABEL {
                     self.run("layer.setLabelColor", json!({ "layer": t, "color": MASK_LABEL }))?;
                 }
-                let _ = self.run("layer.setProps", json!({ "layer": t, "locks": position_lock() }));
+                let _ = self.run("layer.setProps", json!({ "layer": t, "locks": mask_layer_locks() }));
                 t.clone()
             }
             None => {
@@ -855,7 +967,7 @@ impl PhotoCraft {
                 if !self.fill_sources(document)?.layers.iter().any(|l| l.id == id && l.has_mask) {
                     self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
                 }
-                self.run("layer.setProps", json!({ "layer": id.clone(), "name": name, "opacity": 0.7, "locks": position_lock() }))?;
+                self.run("layer.setProps", json!({ "layer": id.clone(), "name": name, "opacity": 0.7, "locks": mask_layer_locks() }))?;
                 self.run("layer.setLabelColor", json!({ "layer": id.clone(), "color": MASK_LABEL }))?;
                 id
             }
