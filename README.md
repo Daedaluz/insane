@@ -17,7 +17,7 @@ removal with LaMa, all handed to PhotoCraft over its control channel.
 - **Crop** — suggests the picture's frame (found in the infrared: the mount is black there) as a
   turnable box over the preview; applies it in PhotoCraft (all layers and channels).
 - **Mask** — a green mask layer in PhotoCraft whose layer mask is the dust found in the infrared,
-  made in PhotoCraft by the bundled plug-in (`crates/dust-mask`), in tiles; sensitivity, rebuild
+  made in PhotoCraft by the bundled plug-in (`plugins/dust-mask`), in tiles; sensitivity, rebuild
   into any mask layer, only inside a selection, an infrared view layer, empty masks to paint.
 - **Dust removal** — LaMa fills the combined masks (mask layers, channels, the selection) of the
   visible image or one layer, onto a new layer or merged into a chosen layer.
@@ -27,13 +27,13 @@ which does those on its main thread.
 
 ## Layout
 
-| Crate | |
+| Crate / plug-in | |
 |---|---|
 | `crates/app` | `filmscan`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
 | `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
 | `crates/sane` | a small safe wrapper over libsane |
 | `crates/photocraft` | PhotoCraft's control channel (craft-automation's client): documents, layers, masks, fills |
-| `crates/dust-mask` | the Infrared Dust Mask plug-in for PhotoCraft (WebAssembly), also used natively |
+| `plugins/dust-mask` | the Infrared Dust Mask plug-in for PhotoCraft (WebAssembly), also used natively |
 
 ## Needs
 

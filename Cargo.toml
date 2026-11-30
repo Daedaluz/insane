@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/sane", "crates/core", "crates/photocraft", "crates/app", "crates/dust-mask"]
+members = ["crates/sane", "crates/core", "crates/photocraft", "crates/app", "plugins/dust-mask"]
 # Builds against a local PhotoCraft checkout; its own workspace.
-exclude = ["crates/dust-mask/host-test"]
+exclude = ["plugins/dust-mask/host-test"]
 
 [workspace.package]
 version = "0.1.0"

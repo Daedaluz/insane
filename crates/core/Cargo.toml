@@ -12,4 +12,4 @@ flate2 = "1"
 rayon = "1"
 thiserror = "2"
 craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "af4e8181e69dd26d6f3537b881dd78ec466d374d" }
-photocraft-dust-mask = { path = "../dust-mask" }
+photocraft-dust-mask = { path = "../../plugins/dust-mask" }
