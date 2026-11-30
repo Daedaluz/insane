@@ -1,0 +1,4 @@
+# Same release PhotoCraft builds with (its rust-toolchain.toml), with the plug-in target.
+[toolchain]
+channel = "1.100.0"
+targets = ["wasm32-unknown-unknown"]

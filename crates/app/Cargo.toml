@@ -1,0 +1,17 @@
+[package]
+name = "filmscan"
+description = "Film scanning beside PhotoCraft: OpticFilm passes, infrared alignment, RGBI TIFF, LaMa dust removal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+filmscan-core = { path = "../core" }
+filmscan-sane = { path = "../sane" }
+filmscan-photocraft = { path = "../photocraft" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "af4e8181e69dd26d6f3537b881dd78ec466d374d", features = ["app"] }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "af4e8181e69dd26d6f3537b881dd78ec466d374d" }
+egui = "0.37"
+serde_json = "1"
+eframe = { version = "0.37", default-features = false }

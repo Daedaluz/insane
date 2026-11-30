@@ -1,0 +1,57 @@
+# Film Scan
+
+Film scanning beside [PhotoCraft](https://github.com/storytold/photocraft), for the Plustek OpticFilm
+8200i (and other SANE film scanners): colour and infrared passes, the infrared aligned to the
+colour, a 16-bit RGBI TIFF with the film's ICC profile, dust masks from the infrared and dust
+removal with LaMa, all handed to PhotoCraft over its control channel.
+
+![The Scan tab](screenshots/filmscan-scan.png)
+
+## What it does
+
+- **Scan** — picks the scanner and reads what it offers (resolutions, infrared, exposure, depth,
+  area) from SANE; a quick low-resolution look for framing; colour + infrared passes; aligns the
+  infrared to the colour (measured on a binned copy, an affine fit; checked speck by speck);
+  turns and mirrors; writes a 16-bit TIFF with an `Infrared` extra channel, the profile and
+  channel names; opens it in PhotoCraft as the layer `Scan`. Also opens saved scans.
+- **Crop** — suggests the picture's frame (found in the infrared: the mount is black there) as a
+  turnable box over the preview; applies it in PhotoCraft (all layers and channels).
+- **Mask** — a green mask layer in PhotoCraft whose layer mask is the dust found in the infrared,
+  made in PhotoCraft by the bundled plug-in (`crates/dust-mask`), in tiles; sensitivity, rebuild
+  into any mask layer, only inside a selection, an infrared view layer, empty masks to paint.
+- **Dust removal** — LaMa fills the combined masks (mask layers, channels, the selection) of the
+  visible image or one layer, onto a new layer or merged into a chosen layer.
+
+Large scans (7200 dpi) are turned, mirrored and cropped in their file rather than in PhotoCraft,
+which does those on its main thread.
+
+## Layout
+
+| Crate | |
+|---|---|
+| `crates/app` | `filmscan`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
+| `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
+| `crates/sane` | a small safe wrapper over libsane |
+| `crates/photocraft` | PhotoCraft's control channel (craft-automation's client): documents, layers, masks, fills |
+| `crates/dust-mask` | the Infrared Dust Mask plug-in for PhotoCraft (WebAssembly), also used natively |
+
+## Needs
+
+- SANE with the OpticFilm 8200i fixes (gray scans, the `exposure` option): the
+  `sane-opticfilm8200i-git` package.
+- PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
+  Film Scan attaches to one started by OpenFill's launcher, or starts its own (port 7879).
+- For dust removal: `~/.local/opt/lama` with `lama_fill.py`, `big-lama.pt` and a Python venv with
+  PyTorch (ROCm or CPU), or `FILMSCAN_LAMA_DIR`.
+- Film profiles (optional): `~/.local/share/color/icc/**/*.icc`, e.g. SilverFast's `SFprofT`.
+
+## Build and run
+
+```bash
+./build.sh                      # the plug-in (wasm), then the app
+target/release/filmscan [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
+cargo test --release
+```
+
+The toolchain (`rust-toolchain.toml`) and the craft-libs, egui and winit revisions are the ones
+PhotoCraft 0.23 builds with.

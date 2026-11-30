@@ -1,0 +1,10 @@
+[package]
+name = "filmscan-sane"
+description = "Small safe wrapper over libsane (SANE scanner access)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"

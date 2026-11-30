@@ -1,0 +1,11 @@
+[package]
+name = "photocraft-dust-mask"
+description = "PhotoCraft WebAssembly filter plug-in: turns a film scanner's infrared channel into a dust mask"
+version = "0.3.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# cdylib: the .wasm plug-in; rlib: lets the native example and tests call the algorithm.
+crate-type = ["cdylib", "rlib"]

@@ -1,0 +1,20 @@
+[package]
+name = "dust-mask-host-test"
+description = "Runs the built dust-mask .wasm through PhotoCraft's own plug-in host (sandbox, bands, limits)"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not part of any workspace: it builds against a local PhotoCraft checkout.
+[workspace]
+
+[dependencies]
+photocraft-plugins = { path = "../../../../../../github.com/storytold/photocraft/crates/plugins" }
+photocraft-raster = { path = "../../../../../../github.com/storytold/photocraft/crates/raster" }
+photocraft-color = { path = "../../../../../../github.com/storytold/photocraft/crates/color" }
+photocraft-geom = { path = "../../../../../../github.com/storytold/photocraft/crates/geom" }
+photocraft-algo = { path = "../../../../../../github.com/storytold/photocraft/crates/algo" }
+serde_json = "1"
+
+[profile.release]
+debug = false

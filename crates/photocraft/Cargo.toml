@@ -1,0 +1,15 @@
+[package]
+name = "filmscan-photocraft"
+description = "Drives PhotoCraft over its control channel: open scans, add the dust layer, crop and straighten"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "af4e8181e69dd26d6f3537b881dd78ec466d374d", default-features = false }
+serde_json = "1"
+base64 = "0.22"
+
+[dev-dependencies]
+filmscan-core = { path = "../core" }

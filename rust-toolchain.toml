@@ -1,0 +1,5 @@
+# The release PhotoCraft and craft-libs build with.
+[toolchain]
+channel = "1.100.0"
+# The dust-mask plug-in is WebAssembly.
+targets = ["wasm32-unknown-unknown"]

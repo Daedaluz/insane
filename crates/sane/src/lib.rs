@@ -1,0 +1,444 @@
+//! A small safe wrapper over libsane: list devices, open one, read and set options by name, and
+//! read a scan with progress and cancel. Blocking; run it on a worker thread. SANE allows one
+//! `sane_init` per process, so [`Sane`] is a process-wide handle (create it once).
+
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[allow(dead_code)]
+mod ffi {
+    use std::ffi::{c_char, c_int, c_void};
+
+    pub type Status = c_int;
+    pub const STATUS_GOOD: Status = 0;
+    pub const STATUS_CANCELLED: Status = 2;
+    pub const STATUS_EOF: Status = 5;
+
+    pub const TYPE_BOOL: c_int = 0;
+    pub const TYPE_INT: c_int = 1;
+    pub const TYPE_FIXED: c_int = 2;
+    pub const TYPE_STRING: c_int = 3;
+    pub const TYPE_BUTTON: c_int = 4;
+    pub const TYPE_GROUP: c_int = 5;
+
+    pub const CONSTRAINT_NONE: c_int = 0;
+    pub const CONSTRAINT_RANGE: c_int = 1;
+    pub const CONSTRAINT_WORD_LIST: c_int = 2;
+    pub const CONSTRAINT_STRING_LIST: c_int = 3;
+
+    pub const ACTION_GET: c_int = 0;
+    pub const ACTION_SET: c_int = 1;
+
+    pub const CAP_SOFT_SELECT: c_int = 1 << 0;
+    pub const CAP_INACTIVE: c_int = 1 << 5;
+
+    #[repr(C)]
+    pub struct Device {
+        pub name: *const c_char,
+        pub vendor: *const c_char,
+        pub model: *const c_char,
+        pub kind: *const c_char,
+    }
+
+    #[repr(C)]
+    pub struct Range {
+        pub min: c_int,
+        pub max: c_int,
+        pub quant: c_int,
+    }
+
+    #[repr(C)]
+    pub union Constraint {
+        pub string_list: *const *const c_char,
+        pub word_list: *const c_int,
+        pub range: *const Range,
+    }
+
+    #[repr(C)]
+    pub struct OptionDescriptor {
+        pub name: *const c_char,
+        pub title: *const c_char,
+        pub desc: *const c_char,
+        pub kind: c_int,
+        pub unit: c_int,
+        pub size: c_int,
+        pub cap: c_int,
+        pub constraint_type: c_int,
+        pub constraint: Constraint,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy, Debug)]
+    pub struct Parameters {
+        pub format: c_int,
+        pub last_frame: c_int,
+        pub bytes_per_line: c_int,
+        pub pixels_per_line: c_int,
+        pub lines: c_int,
+        pub depth: c_int,
+    }
+
+    pub type Handle = *mut c_void;
+
+    unsafe extern "C" {
+        pub fn sane_init(version: *mut c_int, auth: *const c_void) -> Status;
+        pub fn sane_exit();
+        pub fn sane_get_devices(list: *mut *const *const Device, local_only: c_int) -> Status;
+        pub fn sane_open(name: *const c_char, handle: *mut Handle) -> Status;
+        pub fn sane_close(handle: Handle);
+        pub fn sane_get_option_descriptor(handle: Handle, option: c_int) -> *const OptionDescriptor;
+        pub fn sane_control_option(handle: Handle, option: c_int, action: c_int, value: *mut c_void, info: *mut c_int) -> Status;
+        pub fn sane_get_parameters(handle: Handle, params: *mut Parameters) -> Status;
+        pub fn sane_start(handle: Handle) -> Status;
+        pub fn sane_read(handle: Handle, data: *mut u8, max: c_int, len: *mut c_int) -> Status;
+        pub fn sane_cancel(handle: Handle);
+        pub fn sane_strstatus(status: Status) -> *const c_char;
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("SANE: {what}: {status}")]
+    Status { what: String, status: String },
+    #[error("no option named {0}")]
+    NoOption(String),
+    #[error("option {name}: {why}")]
+    Option { name: String, why: String },
+    #[error("scan cancelled")]
+    Cancelled,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn check(status: ffi::Status, what: impl Into<String>) -> Result<()> {
+    if status == ffi::STATUS_GOOD {
+        return Ok(());
+    }
+    if status == ffi::STATUS_CANCELLED {
+        return Err(Error::Cancelled);
+    }
+    // SAFETY: sane_strstatus returns a static string for any status.
+    let text = unsafe { CStr::from_ptr(ffi::sane_strstatus(status)) }.to_string_lossy().into_owned();
+    Err(Error::Status { what: what.into(), status: text })
+}
+
+fn text(p: *const c_char) -> String {
+    if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
+}
+
+/// The process's SANE session.
+pub struct Sane(());
+
+impl Sane {
+    pub fn init() -> Result<Self> {
+        let mut version = 0;
+        check(unsafe { ffi::sane_init(&mut version, ptr::null()) }, "init")?;
+        Ok(Sane(()))
+    }
+
+    pub fn devices(&self) -> Result<Vec<DeviceInfo>> {
+        let mut list: *const *const ffi::Device = ptr::null();
+        check(unsafe { ffi::sane_get_devices(&mut list, 1) }, "list devices")?;
+        let mut out = Vec::new();
+        let mut i = 0;
+        while !list.is_null() {
+            let d = unsafe { *list.add(i) };
+            if d.is_null() {
+                break;
+            }
+            let d = unsafe { &*d };
+            out.push(DeviceInfo { name: text(d.name), vendor: text(d.vendor), model: text(d.model), kind: text(d.kind) });
+            i += 1;
+        }
+        Ok(out)
+    }
+
+    pub fn open(&self, name: &str) -> Result<Device<'_>> {
+        let c = CString::new(name).map_err(|_| Error::NoOption(name.into()))?;
+        let mut handle: ffi::Handle = ptr::null_mut();
+        check(unsafe { ffi::sane_open(c.as_ptr(), &mut handle) }, format!("open {name}"))?;
+        Ok(Device { handle, _sane: self })
+    }
+}
+
+impl Drop for Sane {
+    fn drop(&mut self) {
+        unsafe { ffi::sane_exit() }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub vendor: String,
+    pub model: String,
+    pub kind: String,
+}
+
+/// What an option holds and what it accepts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Bool,
+    Int,
+    Fixed,
+    String,
+    Button,
+    Group,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Constraint {
+    None,
+    /// min, max, step (0 = any); fixed-point options are converted to f64.
+    Range(f64, f64, f64),
+    List(Vec<f64>),
+    Strings(Vec<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct OptionInfo {
+    pub index: i32,
+    pub name: String,
+    pub title: String,
+    pub desc: String,
+    pub kind: Kind,
+    pub size: i32,
+    pub settable: bool,
+    pub active: bool,
+    pub constraint: Constraint,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+const FIXED_ONE: f64 = 65536.0;
+
+/// An open scanner.
+pub struct Device<'a> {
+    handle: ffi::Handle,
+    _sane: &'a Sane,
+}
+
+/// Frame layout of a scan, as `sane_get_parameters` reports it.
+#[derive(Debug, Clone, Copy)]
+pub struct Params {
+    /// 0 gray, 1 RGB (interleaved), 2..4 single colour planes.
+    pub format: i32,
+    pub last_frame: bool,
+    pub bytes_per_line: usize,
+    pub pixels_per_line: usize,
+    /// -1 when the backend does not know in advance.
+    pub lines: i32,
+    pub depth: u32,
+}
+
+impl Params {
+    pub fn channels(&self) -> usize {
+        if self.format == 1 { 3 } else { 1 }
+    }
+}
+
+/// One frame of a finished scan: rows of `pixels_per_line × channels` samples, 16-bit samples
+/// as native u16 (SANE delivers them in host byte order), 8-bit widened to u16 × 257.
+#[derive(Debug, Clone)]
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    pub depth: u32,
+    pub data: Vec<u16>,
+}
+
+impl Device<'_> {
+    pub fn options(&self) -> Vec<OptionInfo> {
+        let mut out = Vec::new();
+        let count = match self.get_raw_int(0) {
+            Ok(n) => n,
+            Err(_) => return out,
+        };
+        for i in 1..count {
+            let d = unsafe { ffi::sane_get_option_descriptor(self.handle, i) };
+            if d.is_null() {
+                continue;
+            }
+            let d = unsafe { &*d };
+            let kind = match d.kind {
+                ffi::TYPE_BOOL => Kind::Bool,
+                ffi::TYPE_INT => Kind::Int,
+                ffi::TYPE_FIXED => Kind::Fixed,
+                ffi::TYPE_STRING => Kind::String,
+                ffi::TYPE_BUTTON => Kind::Button,
+                _ => Kind::Group,
+            };
+            let scale = if kind == Kind::Fixed { FIXED_ONE } else { 1.0 };
+            let constraint = unsafe {
+                match d.constraint_type {
+                    ffi::CONSTRAINT_RANGE if !d.constraint.range.is_null() => {
+                        let r = &*d.constraint.range;
+                        Constraint::Range(r.min as f64 / scale, r.max as f64 / scale, r.quant as f64 / scale)
+                    }
+                    ffi::CONSTRAINT_WORD_LIST if !d.constraint.word_list.is_null() => {
+                        let n = *d.constraint.word_list as usize;
+                        Constraint::List((1..=n).map(|k| *d.constraint.word_list.add(k) as f64 / scale).collect())
+                    }
+                    ffi::CONSTRAINT_STRING_LIST if !d.constraint.string_list.is_null() => {
+                        let mut v = Vec::new();
+                        let mut k = 0;
+                        loop {
+                            let s = *d.constraint.string_list.add(k);
+                            if s.is_null() {
+                                break;
+                            }
+                            v.push(text(s));
+                            k += 1;
+                        }
+                        Constraint::Strings(v)
+                    }
+                    _ => Constraint::None,
+                }
+            };
+            out.push(OptionInfo {
+                index: i,
+                name: text(d.name),
+                title: text(d.title),
+                desc: text(d.desc),
+                kind,
+                size: d.size,
+                settable: d.cap & ffi::CAP_SOFT_SELECT != 0,
+                active: d.cap & ffi::CAP_INACTIVE == 0,
+                constraint,
+            });
+        }
+        out
+    }
+
+    pub fn option(&self, name: &str) -> Result<OptionInfo> {
+        self.options().into_iter().find(|o| o.name == name).ok_or_else(|| Error::NoOption(name.into()))
+    }
+
+    fn get_raw_int(&self, index: i32) -> Result<i32> {
+        let mut v: c_int = 0;
+        check(
+            unsafe { ffi::sane_control_option(self.handle, index, ffi::ACTION_GET, &mut v as *mut c_int as *mut c_void, ptr::null_mut()) },
+            "get option count",
+        )?;
+        Ok(v)
+    }
+
+    pub fn get(&self, name: &str) -> Result<Value> {
+        let o = self.option(name)?;
+        let mut buf = vec![0u8; o.size.max(4) as usize];
+        check(
+            unsafe { ffi::sane_control_option(self.handle, o.index, ffi::ACTION_GET, buf.as_mut_ptr() as *mut c_void, ptr::null_mut()) },
+            format!("get {name}"),
+        )?;
+        let word = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        Ok(match o.kind {
+            Kind::Bool => Value::Bool(word != 0),
+            Kind::Int => Value::Number(word as f64),
+            Kind::Fixed => Value::Number(word as f64 / FIXED_ONE),
+            Kind::String => Value::Text(text(buf.as_ptr() as *const c_char)),
+            _ => return Err(Error::Option { name: name.into(), why: "has no value".into() }),
+        })
+    }
+
+    /// Sets an option by name. Numbers go to int or fixed options (rounded for ints).
+    pub fn set(&self, name: &str, value: Value) -> Result<()> {
+        let o = self.option(name)?;
+        if !o.active {
+            return Err(Error::Option { name: name.into(), why: "is inactive".into() });
+        }
+        let mut buf = vec![0u8; o.size.max(4) as usize];
+        match (&o.kind, value) {
+            (Kind::Bool, Value::Bool(b)) => buf[..4].copy_from_slice(&(b as i32).to_ne_bytes()),
+            (Kind::Int, Value::Number(n)) => buf[..4].copy_from_slice(&(n.round() as i32).to_ne_bytes()),
+            (Kind::Fixed, Value::Number(n)) => buf[..4].copy_from_slice(&((n * FIXED_ONE).round() as i32).to_ne_bytes()),
+            (Kind::String, Value::Text(s)) => {
+                let b = s.as_bytes();
+                if b.len() + 1 > buf.len() {
+                    return Err(Error::Option { name: name.into(), why: "value too long".into() });
+                }
+                buf[..b.len()].copy_from_slice(b);
+            }
+            (k, v) => return Err(Error::Option { name: name.into(), why: format!("{v:?} does not fit a {k:?} option") }),
+        }
+        let mut info = 0;
+        check(
+            unsafe { ffi::sane_control_option(self.handle, o.index, ffi::ACTION_SET, buf.as_mut_ptr() as *mut c_void, &mut info) },
+            format!("set {name}"),
+        )
+    }
+
+    pub fn params(&self) -> Result<Params> {
+        let mut p = ffi::Parameters::default();
+        check(unsafe { ffi::sane_get_parameters(self.handle, &mut p) }, "get parameters")?;
+        Ok(Params {
+            format: p.format,
+            last_frame: p.last_frame != 0,
+            bytes_per_line: p.bytes_per_line as usize,
+            pixels_per_line: p.pixels_per_line as usize,
+            lines: p.lines,
+            depth: p.depth as u32,
+        })
+    }
+
+    /// Runs one scan (one frame; this scanner delivers RGB in one frame). `progress` gets the
+    /// fraction done (0..1, or the bytes read when the size is unknown); setting `cancel` stops it.
+    pub fn scan(&self, cancel: &AtomicBool, mut progress: impl FnMut(f32)) -> Result<Image> {
+        check(unsafe { ffi::sane_start(self.handle) }, "start")?;
+        let result = self.read_frame(cancel, &mut progress);
+        unsafe { ffi::sane_cancel(self.handle) };
+        result
+    }
+
+    fn read_frame(&self, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<Image> {
+        let p = self.params()?;
+        let expected = if p.lines > 0 { p.bytes_per_line * p.lines as usize } else { 0 };
+        let mut bytes = Vec::with_capacity(expected);
+        let mut chunk = vec![0u8; 1 << 20];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                unsafe { ffi::sane_cancel(self.handle) };
+                return Err(Error::Cancelled);
+            }
+            let mut len: c_int = 0;
+            let st = unsafe { ffi::sane_read(self.handle, chunk.as_mut_ptr(), chunk.len() as c_int, &mut len) };
+            if st == ffi::STATUS_EOF {
+                break;
+            }
+            check(st, "read")?;
+            bytes.extend_from_slice(&chunk[..len as usize]);
+            progress(if expected > 0 { bytes.len() as f32 / expected as f32 } else { bytes.len() as f32 });
+        }
+        let channels = p.channels();
+        let width = p.pixels_per_line;
+        let height = bytes.len() / p.bytes_per_line.max(1);
+        let data: Vec<u16> = match p.depth {
+            16 => bytes[..height * p.bytes_per_line]
+                .chunks_exact(p.bytes_per_line)
+                .flat_map(|row| row[..width * channels * 2].chunks_exact(2).map(|b| u16::from_ne_bytes([b[0], b[1]])))
+                .collect(),
+            8 => bytes[..height * p.bytes_per_line]
+                .chunks_exact(p.bytes_per_line)
+                .flat_map(|row| row[..width * channels].iter().map(|&b| b as u16 * 257))
+                .collect(),
+            d => return Err(Error::Option { name: "depth".into(), why: format!("{d}-bit frames are not supported") }),
+        };
+        Ok(Image { width, height, channels, depth: p.depth, data })
+    }
+}
+
+impl Drop for Device<'_> {
+    fn drop(&mut self) {
+        unsafe { ffi::sane_close(self.handle) }
+    }
+}
+
+// The handle is only used from the thread that owns the Device; SANE backends are not
+// thread-safe, so Device is deliberately !Sync (raw pointer) but may move to a worker thread.
+unsafe impl Send for Device<'_> {}
