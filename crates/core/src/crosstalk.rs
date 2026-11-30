@@ -2,7 +2,9 @@
 //!
 //! The film's dyes are not quite transparent to infrared: where the picture is dark, the
 //! infrared is darker too (on an OpticFilm 8200i slide, about 0.49 under the darkest red against
-//! 0.84 on clear film). The speck finder then takes dark trees, corners and edges for dust.
+//! 0.84 on clear film, measured before SANE did dark shading on infrared; with it both are lower,
+//! the dark end more). The speck finder then takes dark trees, corners and edges
+//! for dust. The curve is fitted on each scan, so either works.
 //! Dust blocks the infrared and the colour alike, but the picture darkens the infrared only a
 //! little for a lot of red, so the infrared is divided by what the red predicts for it:
 //! a curve fitted on the scan itself (the median infrared for each level of red, which the

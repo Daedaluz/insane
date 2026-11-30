@@ -171,7 +171,8 @@ pub fn detect(p: &Plane) -> Option<Frame> {
     }
     // Just above the mount: the darkest 2% is mount, the median is film; 30% of the way up.
     // Otsu's threshold split pictures with dark parts (a fence, a car in shadow: 0.3–0.4 in
-    // the infrared) from their bright parts instead of the mount (0.08) from the picture.
+    // the infrared) from their bright parts instead of the mount from the picture. The mount is
+    // about 0.01 with SANE's infrared dark shading (the 8200i package from r502), 0.08 without.
     let mut sorted = small.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let (p2, p50) = (sorted[sorted.len() / 50], sorted[sorted.len() / 2]);
@@ -250,17 +251,20 @@ mod tests {
 
     #[test]
     fn dark_parts_of_the_picture_stay_inside() {
-        // Mount 0.08; the top half of the picture dark (0.32), the bottom bright (0.7).
-        let (w, h) = (1000, 700);
-        let mut p = Plane::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let inside = (50..950).contains(&x) && (40..660).contains(&y);
-                p.px[y * w + x] = if !inside { 0.08 } else if y < 350 { 0.32 } else { 0.7 };
+        // The mount without and with SANE's infrared dark shading (0.08, 0.008); the top half of
+        // the picture dark (0.32), the bottom bright (0.7).
+        for mount in [0.08, 0.008] {
+            let (w, h) = (1000, 700);
+            let mut p = Plane::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = (50..950).contains(&x) && (40..660).contains(&y);
+                    p.px[y * w + x] = if !inside { mount } else if y < 350 { 0.32 } else { 0.7 };
+                }
             }
+            let f = detect(&p).expect("a frame");
+            assert!((f.cy - 350.0).abs() < 4.0 && f.h > 600.0, "mount {mount}: {f:?}");
         }
-        let f = detect(&p).expect("a frame");
-        assert!((f.cy - 350.0).abs() < 4.0 && f.h > 600.0, "{f:?}");
     }
 
     #[test]
