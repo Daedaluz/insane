@@ -134,6 +134,31 @@ pub fn remove(ir: &Plane, red: &Plane, area: (usize, usize, usize, usize), scale
     Some((out, curve))
 }
 
+/// The infrared as a share of the clear film's, with the picture divided out and nothing
+/// shrunk: `ir / f(darkest red within 1 px) / clear`, about 1 on film and below 1 at dust.
+/// Outside `area` (the mount) it is 1. For [`crate::detect`], which judges dips against the
+/// local noise instead of trusting some places less.
+pub fn ratio(ir: &Plane, red: &Plane, area: (usize, usize, usize, usize), scale: f32) -> Option<(Plane, Curve)> {
+    let scale = scale.max(0.5);
+    let soft = gaussian(red, scale);
+    let curve = fit(ir, &soft, area)?;
+    let inv = Plane { w: soft.w, h: soft.h, px: soft.px.iter().map(|v| 1.0 - v).collect() };
+    let near = dilate(&inv, (scale.round() as usize).max(1));
+    let (x0, y0, aw, ah) = area;
+    let (x1, y1) = ((x0 + aw).min(ir.w), (y0 + ah).min(ir.h));
+    let mut out = Plane { w: ir.w, h: ir.h, px: vec![1.0; ir.px.len()] };
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y * ir.w + x;
+            let v = ir.px[i];
+            if v > 0.0 && v < 1.0 {
+                out.px[i] = v / curve.at(1.0 - near.px[i]) / curve.clear;
+            }
+        }
+    }
+    Some((out, curve))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

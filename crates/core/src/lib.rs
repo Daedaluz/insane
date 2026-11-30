@@ -1,5 +1,6 @@
 pub mod align;
 pub mod crosstalk;
+pub mod detect;
 pub mod dust;
 pub mod exposure;
 pub mod frame;
