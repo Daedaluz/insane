@@ -7,6 +7,10 @@ dust, the same idea as Digital ICE or SilverFast iSRD.
 
 ## How it works
 
+The infrared is smoothed a little first: 3 × 3 for the values judged, more for the background
+(radius 1 at 1800 dpi, 2 at 7200). Its pixel noise is about ±2.5 %, and a background taken as a
+local maximum would pick up the noise's peaks, so at high sensitivity plain film read as dust.
+
 Dust blocks infrared; the film's dyes mostly don't. The plug-in estimates the clean infrared level
 around every pixel with a grey-level closing (local maximum, then local minimum, over a window larger
 than the specks), so large dark picture areas and their edges are kept, then marks pixels that are

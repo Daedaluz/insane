@@ -14,7 +14,7 @@ pub mod mask;
 const MANIFEST: &str = r#"{
   "id": "se.daedaluz.photocraft.dust-mask",
   "name": "Infrared Dust Mask…",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "filter",
   "author": "Tobias Assarsson",
   "description": "Turns a film scan's infrared channel into a dust mask (white = dust). Run it on the Infrared channel, then load the channel as a selection and fill it.",
@@ -39,7 +39,8 @@ fn threshold(sensitivity: f32) -> f32 {
 /// Parameters from the plug-in's own settings: sensitivity 1..100, size 1..24 px, grow 0..16 px;
 /// with `hard`, a 0/1 mask grown by `expand` px (0..8).
 pub fn params(sensitivity: f32, size: usize, grow: usize, hard: bool, expand: usize) -> mask::Params {
-    mask::Params { size: size.clamp(1, 24), threshold: threshold(sensitivity), grow: grow.min(16), floor: 0.25, hard, expand: expand.min(8) }
+    let size = size.clamp(1, 24);
+    mask::Params { size, threshold: threshold(sensitivity), grow: grow.min(16), floor: 0.25, hard, expand: expand.min(8), smooth: mask::smooth_for(size) }
 }
 
 /// Plug-in parameters from the host's JSON (`{"sensitivity": 60, "size": 12, "grow": 2, ...}`).

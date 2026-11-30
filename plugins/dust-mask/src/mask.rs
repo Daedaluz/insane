@@ -31,11 +31,20 @@ pub struct Params {
     /// …and then grow it by this many pixels (a square), to cover each speck's rim. This is the
     /// mask an inpainting fill wants.
     pub expand: usize,
+    /// Box-smoothing radius applied to the infrared first (0 = none). The infrared's pixel noise
+    /// is about ±2.5 %; the background (a closing, a local maximum) picks up its peaks, and at high
+    /// sensitivity plain film then reads as dust. Specks are wider than this.
+    pub smooth: usize,
+}
+
+/// The smoothing radius for a speck size: 1 px at size 12 (1800 dpi), 2 px at 24 (7200 dpi).
+pub const fn smooth_for(size: usize) -> usize {
+    (size + 6) / 12
 }
 
 /// Context the algorithm needs around each output pixel.
 pub const fn context(p: &Params) -> usize {
-    2 * p.size + p.grow + if p.hard { p.expand } else { 0 }
+    2 * p.size + p.grow + p.smooth + if p.hard { p.expand } else { 0 }
 }
 
 /// Side of the blocks the "too dark to judge" test works on.
@@ -89,6 +98,19 @@ pub fn dust_mask(buf: &mut [f32], w: usize, h: usize, p: &Params, scratch: &mut 
     }
     for (b, &v) in bg.iter_mut().zip(buf[..n].iter()) {
         *b = v.abs();
+    }
+    // 0b. Smooth: the values compared lightly (3 × 3, so small specks keep their contrast),
+    // the background more (its local maximum would otherwise pick up the noise's peaks).
+    if p.smooth > 0 {
+        box_blur(bg, w, h, 1, work);
+        for (v, &b) in buf[..n].iter_mut().zip(bg.iter()) {
+            if *v >= 0.0 {
+                *v = b;
+            }
+        }
+        if p.smooth > 1 {
+            box_blur(bg, w, h, p.smooth - 1, work);
+        }
     }
 
     // 1. background = closing(ir)
@@ -159,6 +181,33 @@ pub fn dust_mask(buf: &mut [f32], w: usize, h: usize, p: &Params, scratch: &mut 
         }
         if p.expand > 0 {
             filter2d(&mut buf[..n], w, h, p.expand, true, work);
+        }
+    }
+}
+
+/// Box (mean) filter of radius `r` in place, edges replicated. `work` holds at least `w · h`.
+fn box_blur(img: &mut [f32], w: usize, h: usize, r: usize, work: &mut [f32]) {
+    let n = w * h;
+    let tmp = &mut work[..n];
+    let inv = 1.0 / (2 * r + 1) as f32;
+    // Rows into tmp.
+    for y in 0..h {
+        let row = &img[y * w..y * w + w];
+        let out = &mut tmp[y * w..y * w + w];
+        let at = |i: isize| row[i.clamp(0, w as isize - 1) as usize];
+        let mut acc: f32 = (-(r as isize)..=r as isize).map(at).sum();
+        for x in 0..w {
+            out[x] = acc * inv;
+            acc += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
+        }
+    }
+    // Columns back into img.
+    for x in 0..w {
+        let at = |i: isize| tmp[i.clamp(0, h as isize - 1) as usize * w + x];
+        let mut acc: f32 = (-(r as isize)..=r as isize).map(at).sum();
+        for y in 0..h {
+            img[y * w + x] = acc * inv;
+            acc += at(y as isize + r as isize + 1) - at(y as isize - r as isize);
         }
     }
 }
@@ -346,7 +395,7 @@ mod tests {
                 ir[y * w + x] = 0.3;
             }
         }
-        let p = Params { size: 4, threshold: 0.15, grow: 1, floor: 0.25, hard: false, expand: 0 };
+        let p = Params { size: 4, threshold: 0.15, grow: 1, floor: 0.25, hard: false, expand: 0, smooth: 0 };
         let mut scratch = vec![0f32; scratch_len(w, h, &p)];
         dust_mask(&mut ir, w, h, &p, &mut scratch);
         assert_eq!(ir[20 * w + 20], 1.0, "speck centre");
@@ -366,7 +415,7 @@ mod hard_tests {
         let (w, h) = (64, 64);
         let mut ir = vec![0.6f32; w * h];
         ir[32 * w + 32] = 0.2; // one dark speck
-        let p = Params { size: 4, threshold: 0.15, grow: 1, floor: 0.25, hard: true, expand: 2 };
+        let p = Params { size: 4, threshold: 0.15, grow: 1, floor: 0.25, hard: true, expand: 2, smooth: 0 };
         let mut s = vec![0.0; scratch_len(w, h, &p)];
         dust_mask(&mut ir, w, h, &p, &mut s);
         assert!(ir.iter().all(|&v| v == 0.0 || v == 1.0));
@@ -391,11 +440,52 @@ mod edge_tests {
             }
         }
         ir[30 * w + 44] = 0.2; // a speck 4 px from the edge of the "mask" area
-        let p = Params { size: 6, threshold: 0.15, grow: 1, floor: 0.25, hard: true, expand: 0 };
+        let p = Params { size: 6, threshold: 0.15, grow: 1, floor: 0.25, hard: true, expand: 0, smooth: 0 };
         let mut s = vec![0.0; scratch_len(w, h, &p)];
         dust_mask(&mut ir, w, h, &p, &mut s);
         assert_eq!(ir[30 * w + 44], 1.0, "the speck is found");
         let false_hits = (0..h).flat_map(|y| (40..w).map(move |x| (x, y))).filter(|&(x, y)| ir[y * w + x] > 0.0 && (x as i32 - 44).abs() > 2).count();
         assert_eq!(false_hits, 0);
+    }
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    /// Plain film with ±2.5 % noise and two real specks: at a high sensitivity the noise must not
+    /// read as dust, and the specks still must.
+    #[test]
+    fn noise_is_not_dust() {
+        let (w, h) = (240, 200);
+        let mut seed = 7u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64 / (1u64 << 31) as f64) as f32
+        };
+        let mut ir: Vec<f32> = (0..w * h).map(|_| 0.45 * (1.0 + 0.025 * 1.7 * (rnd() + rnd() + rnd() - 1.5) * 2.0)).collect();
+        for (cx, cy) in [(60usize, 60usize), (170, 130)] {
+            for y in cy - 3..=cy + 3 {
+                for x in cx - 3..=cx + 3 {
+                    ir[y * w + x] *= 0.6;
+                }
+            }
+        }
+        let (size, sens_t) = (24, 0.086); // 7200 dpi, sensitivity 85
+        for (smooth, max_false) in [(0usize, usize::MAX), (smooth_for(size), 0)] {
+            let p = Params { size, threshold: sens_t, grow: 1, floor: 0.25, hard: true, expand: 0, smooth };
+            let mut m = ir.clone();
+            let mut s = vec![0.0; scratch_len(w, h, &p)];
+            dust_mask(&mut m, w, h, &p, &mut s);
+            let hit = |cx: usize, cy: usize| m[cy * w + cx] == 1.0;
+            let far = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| m[y * w + x] == 1.0)
+                .filter(|&(x, y)| [(60usize, 60usize), (170, 130)].iter().all(|&(cx, cy)| x.abs_diff(cx) > 8 || y.abs_diff(cy) > 8)).count();
+            assert!(hit(60, 60) && hit(170, 130), "smooth {smooth}: the specks are found");
+            if max_false == 0 {
+                assert_eq!(far, 0, "smooth {smooth}: no noise marked");
+            } else {
+                assert!(far > 0, "without smoothing the noise is marked (the case being fixed)");
+            }
+        }
     }
 }
