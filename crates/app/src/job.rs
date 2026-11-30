@@ -75,6 +75,20 @@ pub const SCAN_LAYER: &str = "Scan";
 pub const MASK_LAYER: &str = "Dust mask";
 pub const DUST_LAYER: &str = "Dust removed (LaMa)";
 
+/// The channel with the dust found against the local noise (new scans; see
+/// `filmscan_core::detect`). Masks are made from it when a document has it, else from the
+/// infrared.
+pub const DUST_SCORE: &str = "Dust score";
+
+/// Which channel to find dust in and the plug-in's parameters for it.
+fn dust_source(pc: &mut PhotoCraft, document: &str, settings: &dust::MaskSettings) -> Result<(&'static str, String), String> {
+    Ok(if pc.alpha_channels(document)?.iter().any(|c| c == DUST_SCORE) {
+        (DUST_SCORE, settings.score_params(1))
+    } else {
+        ("Infrared", settings.plugin_params(1))
+    })
+}
+
 pub fn spawn(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let send = |m: Msg| {
@@ -144,10 +158,12 @@ fn open_scan(path: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result
     if let Some(at) = at {
         report_exposure([&r, &g, &b], found.as_ref(), at, (100, 400), send);
     }
-    if ir.is_some() && !raw.description.as_deref().is_some_and(|d| d.contains("picture taken out of the infrared")) {
-        send(Msg::Log(
-            "This scan's infrared still shows the picture (made before Film Scan took it out): dark parts may be taken for dust; a sensitivity around 70 suits it".into(),
-        ));
+    if ir.is_some() && !raw.extra_names.iter().any(|n| n == DUST_SCORE) {
+        send(Msg::Log(if raw.description.as_deref().is_some_and(|d| d.contains("picture taken out of the infrared")) {
+            "This scan has no dust score (made before Film Scan judged dust against the noise): masks come from the infrared".into()
+        } else {
+            "This scan's infrared still shows the picture (made before Film Scan took it out): dark parts may be taken for dust; a sensitivity around 70 suits it".into()
+        }));
     }
     let dpi = raw.dpi.filter(|d| *d > 50.0).map(|d| d.round() as u32).unwrap_or(s.dpi);
     send(Msg::Log(format!(
@@ -326,7 +342,8 @@ pub fn spawn_geometry(document: Option<String>, g: tiff::Geometry, sensitivity: 
             pc.name_background(&doc, SCAN_LAYER)?;
             if had_mask {
                 let settings = dust::MaskSettings { sensitivity, ..dust::MaskSettings::for_dpi(dpi as f64) };
-                pc.rebuild_mask_into(&doc, "Infrared", None, MASK_LAYER, &settings.plugin_params(1))?;
+                let (source, params) = dust_source(&mut pc, &doc, &settings)?;
+                pc.rebuild_mask_into(&doc, source, None, MASK_LAYER, &params)?;
             }
             Ok(format!(
                 "Large scan: {what} in its file {} ({nw} × {nh} px, {:.0} s) and opened again in PhotoCraft{}",
@@ -373,12 +390,14 @@ pub fn spawn_remask(document: String, target: Option<serde_json::Value>, within_
         let r = (|| -> Result<String, String> {
             let mut pc = PhotoCraft::connect_or_launch()?;
             let settings = dust::MaskSettings { sensitivity, ..dust::MaskSettings::for_dpi(dpi as f64) };
-            let id = pc.rebuild_mask_in(&document, "Infrared", target.as_ref(), MASK_LAYER, &settings.plugin_params(1), within_selection)?;
+            let (source, params) = dust_source(&mut pc, &document, &settings)?;
+            let id = pc.rebuild_mask_in(&document, source, target.as_ref(), MASK_LAYER, &params, within_selection)?;
             let name = pc.layers(&document)?.into_iter().find(|l| l.0 == id).map(|l| l.1).unwrap_or_default();
             made = Some(id);
             Ok(format!(
-                "Dust mask {} at sensitivity {sensitivity:.0} into \"{name}\" in \"{document}\"",
-                if within_selection { "rebuilt inside the selection" } else { "rebuilt" }
+                "Dust mask {} at sensitivity {sensitivity:.0} into \"{name}\" in \"{document}\" (from the {})",
+                if within_selection { "rebuilt inside the selection" } else { "rebuilt" },
+                if source == DUST_SCORE { "dust score" } else { "infrared" }
             ))
         })();
         let _ = tx.send(Msg::Log(r.unwrap_or_else(|e| format!("Dust mask not rebuilt: {e}"))));
@@ -798,6 +817,9 @@ fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf,
     if let Some(ir) = &d.infrared {
         extra.push(("Infrared", ir));
     }
+    if let Some(s) = &d.dust_score {
+        extra.push((DUST_SCORE, s));
+    }
     tiff::write(
         &path,
         &tiff::Rgbi {
@@ -822,7 +844,7 @@ fn run(s: &Settings, cancel: &AtomicBool, send: &dyn Fn(Msg)) -> Result<PathBuf,
                     let names: Vec<&str> = ["red", "green", "blue"].iter().zip(s.ir_channels).filter(|(_, c)| *c).map(|(n, _)| *n).collect();
                     format!("; Infrared linear (from the pass's {}), aligned to the colour pass", names.join(" and "))
                 },
-                if d.picture_out.is_some() { "; picture taken out of the infrared" } else { "" }
+                if d.dust_score.is_some() { "; picture taken out of the infrared; dust score" } else if d.picture_out.is_some() { "; picture taken out of the infrared" } else { "" }
             )),
             meta,
         },

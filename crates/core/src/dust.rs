@@ -42,6 +42,11 @@ impl MaskSettings {
     pub fn plugin_params(&self, expand: usize) -> String {
         format!(r#"{{"sensitivity":{},"size":{},"grow":{},"hard":true,"expand":{}}}"#, self.sensitivity, self.size, self.grow, expand)
     }
+
+    /// The same for the plug-in's score mode, run on a "Dust score" channel.
+    pub fn score_params(&self, expand: usize) -> String {
+        format!(r#"{{"sensitivity":{},"size":{},"grow":{},"hard":true,"expand":{},"score":true}}"#, self.sensitivity, self.size, self.grow, expand)
+    }
 }
 
 /// Dust mask (1 = dust) from a linear infrared plane, soft-edged.
@@ -61,6 +66,14 @@ fn run_mask(ir: &Plane, p: &mask::Params) -> Plane {
     let mut scratch = vec![0f32; mask::scratch_len(ir.w, ir.h, &p)];
     mask::dust_mask(&mut buf, ir.w, ir.h, &p, &mut scratch);
     Plane { w: ir.w, h: ir.h, px: buf }
+}
+
+/// The mask the plug-in makes from a "Dust score" channel (its score mode), natively.
+pub fn score_mask(score: &Plane, s: &MaskSettings, expand: usize) -> Plane {
+    let mut buf = score.px.clone();
+    let mut scratch = vec![0f32; mask::score_scratch_len(score.w, score.h, s.grow, expand)];
+    mask::score_mask(&mut buf, score.w, score.h, mask::score_high(s.sensitivity), s.grow, expand, &mut scratch);
+    Plane { w: score.w, h: score.h, px: buf }
 }
 
 pub fn coverage(m: &Plane) -> f32 {

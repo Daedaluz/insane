@@ -19,6 +19,9 @@ removal with LaMa, all handed to PhotoCraft over its control channel.
 - **Mask** — a green mask layer in PhotoCraft whose layer mask is the dust found in the infrared,
   made in PhotoCraft by the bundled plug-in (`plugins/dust-mask`), in tiles; sensitivity, rebuild
   into any mask layer, only inside a selection, an infrared view layer, empty masks to paint.
+  New scans take the picture out of the infrared and save a `Dust score` channel: each dip
+  judged against its local noise, the picture's own lines and edges left out
+  (`crates/core/src/detect.rs`); masks are made from it when a scan has it.
 - **Dust removal** — LaMa fills the combined masks (mask layers, channels, the selection) of the
   visible image or one layer, onto a new layer or merged into a chosen layer.
 

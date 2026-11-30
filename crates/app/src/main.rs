@@ -567,7 +567,7 @@ impl App {
             .filter(|l| l.has_mask)
             .map(|l| (job::MaskSource::LayerMask(l.id.clone()), format!("{} (layer mask)", l.name)))
             .collect();
-        options.extend(src.channels.iter().filter(|c| *c != "Infrared").map(|c| (job::MaskSource::Channel(c.clone()), format!("Channel: {c}"))));
+        options.extend(src.channels.iter().filter(|c| *c != "Infrared" && *c != job::DUST_SCORE).map(|c| (job::MaskSource::Channel(c.clone()), format!("Channel: {c}"))));
         options.push((job::MaskSource::Selection, if src.has_selection { "The selection".into() } else { "The selection (none now)".into() }));
         for (m, label) in options {
             let mut on = self.fill_masks.contains(&m);

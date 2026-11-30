@@ -185,6 +185,79 @@ pub fn dust_mask(buf: &mut [f32], w: usize, h: usize, p: &Params, scratch: &mut 
     }
 }
 
+/// What a "Dust score" channel holds: 0 where a pixel is not darker than its surroundings
+/// (by at least 2 noise units), else the blob score (noise units) divided by this.
+pub const SCORE_MAX: f32 = 32.0;
+
+/// The blob score a speck must reach for a sensitivity (1..100): 7 noise units at 90, 11 at
+/// 70, 5 at 100. Plain noise rarely passes 6 (once in about 10⁵ pixels).
+pub fn score_high(sensitivity: f32) -> f32 {
+    5.0 + (100.0 - sensitivity.clamp(1.0, 100.0)) * 0.2
+}
+
+/// Scratch `f32`s [`score_mask`] needs.
+pub const fn score_scratch_len(w: usize, h: usize, grow: usize, expand: usize) -> usize {
+    w * h + work_len(w, h, if grow > expand { grow } else { expand })
+}
+
+/// Replaces a "Dust score" channel in `buf` by the dust mask (1 = dust): a speck starts where
+/// the score reaches `high` and takes in the touching pixels the channel marks as dark (any
+/// value above 0, 8-connected), then grows by `grow` and `expand` px. The taking-in is done by
+/// sweeps back and forth until nothing changes (no allocation), at most 256 of them.
+pub fn score_mask(buf: &mut [f32], w: usize, h: usize, high: f32, grow: usize, expand: usize, scratch: &mut [f32]) {
+    let n = w * h;
+    assert!(buf.len() >= n && scratch.len() >= score_scratch_len(w, h, grow, expand) && w > 0 && h > 0);
+    let (m, work) = scratch.split_at_mut(n);
+    let start = high / SCORE_MAX;
+    for (o, &v) in m.iter_mut().zip(buf[..n].iter()) {
+        *o = if v >= start { 1.0 } else { 0.0 };
+    }
+    let open = |v: f32| v > 0.0;
+    for _ in 0..256 {
+        let mut changed = false;
+        // Forward: from the left and the row above.
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if m[i] > 0.0 || !open(buf[i]) {
+                    continue;
+                }
+                let lit = (x > 0 && m[i - 1] > 0.0)
+                    || (y > 0 && (m[i - w] > 0.0 || (x > 0 && m[i - w - 1] > 0.0) || (x + 1 < w && m[i - w + 1] > 0.0)));
+                if lit {
+                    m[i] = 1.0;
+                    changed = true;
+                }
+            }
+        }
+        // Backward: from the right and the row below.
+        for y in (0..h).rev() {
+            for x in (0..w).rev() {
+                let i = y * w + x;
+                if m[i] > 0.0 || !open(buf[i]) {
+                    continue;
+                }
+                let lit = (x + 1 < w && m[i + 1] > 0.0)
+                    || (y + 1 < h && (m[i + w] > 0.0 || (x > 0 && m[i + w - 1] > 0.0) || (x + 1 < w && m[i + w + 1] > 0.0)));
+                if lit {
+                    m[i] = 1.0;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    buf[..n].copy_from_slice(m);
+    if grow > 0 {
+        filter2d(&mut buf[..n], w, h, grow, true, work);
+    }
+    if expand > 0 {
+        filter2d(&mut buf[..n], w, h, expand, true, work);
+    }
+}
+
 /// Box (mean) filter of radius `r` in place, edges replicated. `work` holds at least `w · h`.
 fn box_blur(img: &mut [f32], w: usize, h: usize, r: usize, work: &mut [f32]) {
     let n = w * h;
@@ -446,6 +519,31 @@ mod edge_tests {
         assert_eq!(ir[30 * w + 44], 1.0, "the speck is found");
         let false_hits = (0..h).flat_map(|y| (40..w).map(move |x| (x, y))).filter(|&(x, y)| ir[y * w + x] > 0.0 && (x as i32 - 44).abs() > 2).count();
         assert_eq!(false_hits, 0);
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::*;
+
+    #[test]
+    fn starts_at_high_takes_in_touching_dark_pixels() {
+        let (w, h) = (20, 10);
+        let mut buf = vec![0.0f32; w * h];
+        // A speck: one strong pixel (score 10) with dark neighbours (score 1) in a row; a lone
+        // weak pixel (score 4) elsewhere does not start anything.
+        for x in 3..8 {
+            buf[5 * w + x] = 1.0 / SCORE_MAX;
+        }
+        buf[5 * w + 5] = 10.0 / SCORE_MAX;
+        buf[2 * w + 15] = 4.0 / SCORE_MAX;
+        let mut scratch = vec![0.0; score_scratch_len(w, h, 0, 0)];
+        score_mask(&mut buf, w, h, score_high(90.0), 0, 0, &mut scratch);
+        for x in 0..w {
+            assert_eq!(buf[5 * w + x], if (3..8).contains(&x) { 1.0 } else { 0.0 }, "x {x}");
+        }
+        assert_eq!(buf[2 * w + 15], 0.0);
+        assert_eq!(buf.iter().filter(|&&v| v > 0.0).count(), 5);
     }
 }
 

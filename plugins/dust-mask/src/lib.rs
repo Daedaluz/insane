@@ -1,7 +1,9 @@
 //! Infrared Dust Mask: a PhotoCraft filter plug-in (plug-in ABI v1, `docs/plugins.md`).
 //!
 //! Run it on the Infrared channel of a film scan (Channels panel: target "Infrared", then
-//! Filter › Plug-ins › Infrared Dust Mask…). It replaces the channel's infrared transmission by a
+//! Filter › Plug-ins › Infrared Dust Mask…). With `score`, run it on the "Dust score" channel
+//! Film Scan saves instead: the specks are already found there (against the local noise, the
+//! picture's lines left out), and the plug-in only applies the sensitivity and grows the marks. It replaces the channel's infrared transmission by a
 //! dust mask, white where dust, hairs and scratches block the infrared. Load that channel as a
 //! selection and fill it (Edit › Content-Aware Fill) to remove the dust from the picture.
 //!
@@ -14,16 +16,17 @@ pub mod mask;
 const MANIFEST: &str = r#"{
   "id": "se.daedaluz.photocraft.dust-mask",
   "name": "Infrared Dust Mask…",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "kind": "filter",
   "author": "Tobias Assarsson",
-  "description": "Turns a film scan's infrared channel into a dust mask (white = dust). Run it on the Infrared channel, then load the channel as a selection and fill it.",
+  "description": "Turns a film scan's infrared channel into a dust mask (white = dust). Run it on the Infrared channel (or, with Score, on Film Scan's Dust score channel), then load the channel as a selection and fill it.",
   "params": {
     "sensitivity": {"type": "number", "min": 1, "max": 100, "default": 70},
     "size": {"type": "int", "min": 1, "max": 24, "default": 12, "unit": "px"},
     "grow": {"type": "int", "min": 0, "max": 16, "default": 2, "unit": "px"},
     "hard": {"type": "bool", "default": false},
-    "expand": {"type": "int", "min": 0, "max": 8, "default": 1, "unit": "px"}
+    "expand": {"type": "int", "min": 0, "max": 8, "default": 1, "unit": "px"},
+    "score": {"type": "bool", "default": false}
   },
   "overlap": 80,
   "area": "canvas"
@@ -124,6 +127,19 @@ mod abi {
         let px = unsafe { core::slice::from_raw_parts_mut(buf, len as usize / 4) };
         let json = unsafe { core::slice::from_raw_parts(params, params_len as usize) };
         let p = params_from_json(json);
+        if flag(json, b"\"score\"").unwrap_or(false) {
+            // A Dust score channel: thresholds and growth only.
+            let sensitivity = number(json, b"\"sensitivity\"").unwrap_or(90.0);
+            let need = mask::score_scratch_len(w, h, p.grow, p.expand);
+            let ptr = pc_alloc((need * 4) as u32);
+            if ptr == 0 {
+                return 2;
+            }
+            // SAFETY: fresh pages of `need` f32s, owned by this call.
+            let scratch = unsafe { core::slice::from_raw_parts_mut(ptr as *mut f32, need) };
+            mask::score_mask(px, w, h, mask::score_high(sensitivity), p.grow, p.expand, scratch);
+            return 0;
+        }
         let need = mask::scratch_len(w, h, &p);
         let ptr = pc_alloc((need * 4) as u32);
         if ptr == 0 {

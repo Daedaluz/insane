@@ -21,7 +21,7 @@ pub const OWN_PORT: u16 = 7879;
 /// wasm32-unknown-unknown`) before this crate.
 pub const DUST_MASK_WASM: &[u8] = include_bytes!("../../../target/wasm32-unknown-unknown/wasm/photocraft_dust_mask.wasm");
 pub const DUST_MASK_ID: &str = "se.daedaluz.photocraft.dust-mask";
-pub const DUST_MASK_VERSION: &str = "0.4.0"; // the plug-in manifest's version
+pub const DUST_MASK_VERSION: &str = "0.5.0"; // the plug-in manifest's version
 /// The view-only layer that shows the infrared channel.
 pub const INFRARED_VIEW: &str = "Infrared (view)";
 

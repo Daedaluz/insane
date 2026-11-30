@@ -49,11 +49,16 @@ fn main() {
         on as f64 / n as f64 * 100.0
     };
     let grow = ((2.0 * scale).round() as usize).max(1);
+    let t = std::time::Instant::now();
+    let channel = detect::score_channel(&s, &lin, &ir, scale);
+    println!("score channel in {:.2} s", t.elapsed().as_secs_f32());
     let mut first = None;
     for &sv in &sens {
         let old = dust::lama_mask(&old_ir, &dust::MaskSettings { sensitivity: sv, ..dust::MaskSettings::for_dpi(dpi) }, 1);
         let hi = detect::high_for(sv);
         let new = detect::mask(&s, hi, detect::LOW, grow, if std::env::var("NO_EDGES").is_ok() { None } else { Some((&lin, &ir)) }, scale);
+        let via = dust::score_mask(&channel, &dust::MaskSettings { sensitivity: sv, ..dust::MaskSettings::for_dpi(dpi) }, 0);
+        println!("  through the channel and the plug-in's score mode: {:.2}% ({} marks)", cover(&via), components(&via));
         println!("sensitivity {sv}: current {:.2}% ({} marks), new {:.2}% ({} marks)", cover(&old), components(&old), cover(&new), components(&new));
         if first.is_none() { first = Some((old, new)); }
     }

@@ -1,7 +1,7 @@
 //! From the scanner's raw passes to the planes that go into the RGBI file.
 
 use crate::align::{self, Alignment};
-use crate::{crosstalk, frame};
+use crate::{crosstalk, detect, frame};
 use crate::ops::{self, Orientation, Plane};
 
 /// Raw passes as the scanner delivered them: interleaved 16-bit, 3 samples per pixel (the
@@ -46,6 +46,9 @@ pub struct Developed {
     /// When the picture was taken out of the infrared: the share of the clear film's infrared
     /// that came through under the darkest red.
     pub picture_out: Option<f32>,
+    /// With the picture taken out: the dust found against the local noise, as the "Dust score"
+    /// channel ([`detect::dust_score`]), aligned and turned like the rest.
+    pub dust_score: Option<Plane>,
 }
 
 pub fn develop(p: &Passes, d: &Develop) -> Developed {
@@ -53,6 +56,7 @@ pub fn develop(p: &Passes, d: &Develop) -> Developed {
     let mut c = ops::planes_from_u16(w, h, 3, &p.color);
     let mut alignment = None;
     let mut picture_out = None;
+    let mut dust_score = None;
     let mut infrared = p.infrared.as_ref().map(|raw| {
         let i = ops::planes_from_u16(w, h, 3, raw);
         let use_all = !d.ir_channels.iter().any(|&c| c);
@@ -72,6 +76,7 @@ pub fn develop(p: &Passes, d: &Develop) -> Developed {
                 let (x, y, fw, fh, _) = f.crop_rect();
                 let inset = (8.0 * scale).round() as i64;
                 let area = ((x + inset).max(0) as usize, (y + inset).max(0) as usize, (fw - 2 * inset).max(1) as usize, (fh - 2 * inset).max(1) as usize);
+                dust_score = detect::dust_score(&ir, &c[0], area, scale);
                 if let Some((fixed, curve)) = crosstalk::remove(&ir, &c[0], area, scale) {
                     ir = fixed;
                     picture_out = Some(curve.factor[0]);
@@ -89,6 +94,7 @@ pub fn develop(p: &Passes, d: &Develop) -> Developed {
     if let Some(ir) = infrared.as_mut() {
         *ir = ir.oriented(d.orientation);
     }
+    let dust_score = dust_score.map(|s| s.oriented(d.orientation));
     let [red, green, blue]: [Plane; 3] = c.try_into().ok().expect("three planes");
-    Developed { red, green, blue, infrared, alignment, picture_out }
+    Developed { red, green, blue, infrared, alignment, picture_out, dust_score }
 }

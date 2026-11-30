@@ -117,10 +117,9 @@ fn noise_map(r: &Plane, area: (usize, usize, usize, usize), tile: usize) -> Plan
     out
 }
 
-/// The score a speck must reach for a sensitivity (1..100): 7 noise units at 90, 11 at 70, 5
-/// at 100. Plain noise rarely passes 6 (once in about 10⁵ pixels).
+/// The score a speck must reach for a sensitivity (the plug-in's rule, so both agree).
 pub fn high_for(sensitivity: f32) -> f32 {
-    5.0 + (100.0 - sensitivity.clamp(1.0, 100.0)) * 0.2
+    photocraft_dust_mask::mask::score_high(sensitivity)
 }
 
 /// The pixel score the rest of a speck is taken in down to.
@@ -138,16 +137,33 @@ pub const LOW: f32 = 2.0;
 /// - a line much darker in the red than in the infrared (a pole against the sky): dust blocks
 ///   both about alike, the film's dyes darken the infrared only a little.
 pub fn mask(s: &Scores, high: f32, low: f32, grow: usize, picture: Option<(&Plane, &Plane)>, scale: f32) -> Plane {
+    let (w, h) = (s.blob.w, s.blob.h);
+    let mut comps = components(s, high, low);
+    if let Some((red, ir)) = picture {
+        let lines = picture_lines(&comps, red, ir, scale);
+        comps = comps.into_iter().zip(lines).filter(|(_, l)| !l).map(|(c, _)| c).collect();
+    }
+    let mut m = Plane::new(w, h);
+    for c in &comps {
+        for &j in c {
+            m.px[j] = 1.0;
+        }
+    }
+    dilate(&m, grow)
+}
+
+/// The marks before any are dropped: each a list of pixel indices.
+pub fn components(s: &Scores, high: f32, low: f32) -> Vec<Vec<usize>> {
     let (score, pixel) = (&s.blob, &s.pixel);
     let (w, h) = (score.w, score.h);
-    let mut m = Plane::new(w, h);
+    let mut seen = vec![false; w * h];
     let mut comps: Vec<Vec<usize>> = Vec::new();
     let mut stack = Vec::new();
     for i in 0..w * h {
-        if score.px[i] < high || pixel.px[i] < low || m.px[i] > 0.0 {
+        if score.px[i] < high || pixel.px[i] < low || seen[i] {
             continue;
         }
-        m.px[i] = 1.0;
+        seen[i] = true;
         stack.push(i);
         let mut comp = Vec::new();
         while let Some(j) = stack.pop() {
@@ -160,8 +176,8 @@ pub fn mask(s: &Scores, high: f32, low: f32, grow: usize, picture: Option<(&Plan
                         continue;
                     }
                     let k = yy as usize * w + xx as usize;
-                    if m.px[k] == 0.0 && pixel.px[k] >= low {
-                        m.px[k] = 1.0;
+                    if !seen[k] && pixel.px[k] >= low {
+                        seen[k] = true;
                         stack.push(k);
                     }
                 }
@@ -169,22 +185,49 @@ pub fn mask(s: &Scores, high: f32, low: f32, grow: usize, picture: Option<(&Plan
         }
         comps.push(comp);
     }
-    if let Some((red, ir)) = picture {
-        let log = |p: &Plane| {
-            let soft = gaussian(p, scale.max(0.5));
-            Plane { w, h, px: soft.px.par_iter().map(|v| v.max(1e-4).ln()).collect() }
-        };
-        let (lr, li) = (log(red), log(ir));
-        let dropped: Vec<bool> = comps.par_iter().map(|c| picture_line(c, &lr, &li, scale)).collect();
-        for (c, d) in comps.iter().zip(dropped) {
-            if d {
-                for &j in c {
-                    m.px[j] = 0.0;
-                }
+    comps
+}
+
+/// For each mark, whether it is one of the picture's own lines or edges (see [`mask`]).
+pub fn picture_lines(comps: &[Vec<usize>], red: &Plane, ir: &Plane, scale: f32) -> Vec<bool> {
+    let (w, h) = (red.w, red.h);
+    let log = |p: &Plane| {
+        let soft = gaussian(p, scale.max(0.5));
+        Plane { w, h, px: soft.px.par_iter().map(|v| v.max(1e-4).ln()).collect() }
+    };
+    let (lr, li) = (log(red), log(ir));
+    comps.par_iter().map(|c| picture_line(c, &lr, &li, scale)).collect()
+}
+
+/// The "Dust score" channel Film Scan saves (see [`photocraft_dust_mask::mask::SCORE_MAX`]):
+/// 0 where a pixel is not itself dark, else its blob score / SCORE_MAX (at least a little above
+/// 0). Marks that are the picture's own lines (found at the lowest threshold, sensitivity 100)
+/// are 0 throughout, so no sensitivity brings them back.
+pub fn score_channel(s: &Scores, red: &Plane, ir: &Plane, scale: f32) -> Plane {
+    use photocraft_dust_mask::mask::SCORE_MAX;
+    let (w, h) = (s.blob.w, s.blob.h);
+    let mut out = Plane {
+        w,
+        h,
+        px: s.blob.px.par_iter().zip(&s.pixel.px).map(|(&b, &p)| if p >= LOW { (b.max(0.5) / SCORE_MAX).min(0.9999) } else { 0.0 }).collect(),
+    };
+    let comps = components(s, high_for(100.0), LOW);
+    for (c, line) in comps.iter().zip(picture_lines(&comps, red, ir, scale)) {
+        if line {
+            for &j in c {
+                out.px[j] = 0.0;
             }
         }
     }
-    dilate(&m, grow)
+    out
+}
+
+/// The whole step for a scan: the "Dust score" channel from the infrared (aligned, as scanned)
+/// and the red (linear), inside `area` (the picture without the mount).
+pub fn dust_score(ir: &Plane, red: &Plane, area: (usize, usize, usize, usize), scale: f32) -> Option<Plane> {
+    let (u, _) = crate::crosstalk::ratio(ir, red, area, scale)?;
+    let s = score(&u, area, scale);
+    Some(score_channel(&s, red, ir, scale))
 }
 
 /// Whether a mark is a long thin line that belongs to the picture (log red `lr`, log infrared `li`).
