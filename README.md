@@ -40,7 +40,7 @@ which does those on its main thread.
 - SANE with the OpticFilm 8200i fixes (gray scans, the `exposure` option): the
   `sane-opticfilm8200i-git` package.
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
-  Film Scan attaches to one started by OpenFill's launcher, or starts its own (port 7879).
+  Film Scan starts its own PhotoCraft (control port 7879) and reuses it while it runs.
 - For dust removal: `~/.local/opt/lama` with `lama_fill.py`, `big-lama.pt` and a Python venv with
   PyTorch (ROCm or CPU), or `FILMSCAN_LAMA_DIR`.
 - Film profiles (optional): `~/.local/share/color/icc/**/*.icc`, e.g. SilverFast's `SFprofT`.

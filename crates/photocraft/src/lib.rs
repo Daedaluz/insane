@@ -1,9 +1,8 @@
 //! PhotoCraft over its control channel (docs/control-protocol.md in PhotoCraft): newline JSON on
 //! 127.0.0.1 with a token, through craft-libs' `ControlClient`.
 //!
-//! Connecting: a PhotoCraft started by the OpenFill launcher (port 7878, OpenFill's token file,
-//! read root = the home folder) is used when it answers; otherwise this starts PhotoCraft itself
-//! with its own port and token. Files are passed by path relative to the read root (the home
+//! Connecting: the PhotoCraft this program started (its port and token) is used when it
+//! answers; otherwise this starts PhotoCraft itself with its own port and token. Files are passed by path relative to the read root (the home
 //! folder), so scans must live under it.
 
 use std::net::{SocketAddr, TcpStream};
@@ -25,7 +24,6 @@ pub const DUST_MASK_ID: &str = "se.daedaluz.photocraft.dust-mask";
 pub const DUST_MASK_VERSION: &str = "0.4.0"; // the plug-in manifest's version
 /// The view-only layer that shows the infrared channel.
 pub const INFRARED_VIEW: &str = "Infrared (view)";
-const OPENFILL_PORT: u16 = 7878;
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
@@ -141,14 +139,6 @@ pub struct PhotoCraft {
 impl PhotoCraft {
     /// Attaches to a running PhotoCraft we can reach, else starts one.
     pub fn connect_or_launch() -> Result<Self, String> {
-        let openfill_token = home().join(".config/openfill-photocraft/control.token");
-        if port_open(OPENFILL_PORT) {
-            if let Some(t) = read_token(&openfill_token) {
-                if let Ok(pc) = Self::attach(OPENFILL_PORT, t, home(), home().join(".config/openfill-photocraft/exchange")) {
-                    return Ok(pc);
-                }
-            }
-        }
         let token_file = config_dir().join("control.token");
         if port_open(OWN_PORT) {
             if let Some(t) = read_token(&token_file) {
@@ -160,13 +150,6 @@ impl PhotoCraft {
 
     /// A running PhotoCraft this program can reach, without starting one.
     pub fn attach_if_running() -> Option<Self> {
-        if port_open(OPENFILL_PORT) {
-            if let Some(t) = read_token(&home().join(".config/openfill-photocraft/control.token")) {
-                if let Ok(pc) = Self::attach(OPENFILL_PORT, t, home(), home().join(".config/openfill-photocraft/exchange")) {
-                    return Some(pc);
-                }
-            }
-        }
         if port_open(OWN_PORT) {
             if let Some(t) = read_token(&config_dir().join("control.token")) {
                 return Self::attach(OWN_PORT, t, home(), exchange_dir()).ok();
