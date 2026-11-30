@@ -89,6 +89,14 @@ impl LayerInfo {
 /// The label colour that marks a mask layer.
 pub const MASK_LABEL: &str = "green";
 
+/// `layer.setProps` locks for the layers Film Scan makes (the scan, masks, the infrared view):
+/// their position is locked, as the Background's is, so a stray drag with the Move tool cannot
+/// shift them off the Infrared channel. Painting, masks, turning, mirroring and cropping the
+/// canvas still work.
+fn position_lock() -> Value {
+    json!({ "position": true })
+}
+
 /// What a document offers to fill from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FillSources {
@@ -745,7 +753,7 @@ impl PhotoCraft {
             self.run("layer.layerMask.delete", json!({ "layer": id.clone() }))?;
         }
         self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
-        self.run("layer.setProps", json!({ "layer": id.clone(), "name": layer, "opacity": 0.7 }))?;
+        self.run("layer.setProps", json!({ "layer": id.clone(), "name": layer, "opacity": 0.7, "locks": position_lock() }))?;
         self.run("layer.setLabelColor", json!({ "layer": id.clone(), "color": MASK_LABEL }))?;
         let _ = self.run("layer.select", json!({ "layer": id }));
         let _ = self.run("channel.target", json!({ "channel": "mask" }));
@@ -847,6 +855,7 @@ impl PhotoCraft {
                 if info.label != MASK_LABEL {
                     self.run("layer.setLabelColor", json!({ "layer": t, "color": MASK_LABEL }))?;
                 }
+                let _ = self.run("layer.setProps", json!({ "layer": t, "locks": position_lock() }));
                 t.clone()
             }
             None => {
@@ -863,7 +872,7 @@ impl PhotoCraft {
                 if !self.fill_sources(document)?.layers.iter().any(|l| l.id == id && l.has_mask) {
                     self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
                 }
-                self.run("layer.setProps", json!({ "layer": id.clone(), "name": name, "opacity": 0.7 }))?;
+                self.run("layer.setProps", json!({ "layer": id.clone(), "name": name, "opacity": 0.7, "locks": position_lock() }))?;
                 self.run("layer.setLabelColor", json!({ "layer": id.clone(), "color": MASK_LABEL }))?;
                 id
             }
@@ -1011,6 +1020,7 @@ impl PhotoCraft {
             let _ = self.run("layer.delete", json!({ "layer": id }));
             return Err(format!("could not copy the {source} channel into a layer: {last}"));
         }
+        let _ = self.run("layer.setProps", json!({ "layer": id, "locks": position_lock() }));
         Ok(())
     }
 
@@ -1047,7 +1057,7 @@ impl PhotoCraft {
         self.activate(document)?;
         self.run("layer.new.layerFromBackground", json!({ "ifPresent": true, "select": false }))?;
         let id = self.layers(document)?.last().map(|l| l.0.clone()).unwrap_or(bottom);
-        self.run("layer.setProps", json!({ "layer": id, "name": name }))?;
+        self.run("layer.setProps", json!({ "layer": id, "name": name, "locks": position_lock() }))?;
         Ok(())
     }
 
