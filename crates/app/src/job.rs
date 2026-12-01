@@ -112,6 +112,8 @@ pub struct Fill {
     pub base: Base,
     pub masks: Vec<MaskSource>,
     pub into: Option<serde_json::Value>,
+    /// The new layer's name (empty: [`DUST_LAYER`]); "… 2", "… 3" if it is taken.
+    pub name: String,
 }
 
 /// Opens a saved scan instead of scanning: the preview and the suggested crop from the file, the
@@ -494,7 +496,8 @@ fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     send(Msg::Log(report?));
     send(Msg::Progress(0.85));
     send(Msg::Stage("Adding the result as a layer".into()));
-    let layer = pc.free_layer_name(&name, DUST_LAYER)?;
+    let wanted = fill.name.trim();
+    let layer = pc.free_layer_name(&name, if wanted.is_empty() { DUST_LAYER } else { wanted })?;
     let new = pc.place_fill(&name, &filled, &layer, &fill.base, MASK_LAYER)?;
     let _ = std::fs::remove_file(&filled);
     match (&fill.into, new) {

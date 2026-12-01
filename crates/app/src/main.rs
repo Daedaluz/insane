@@ -117,6 +117,8 @@ struct App {
     /// new layer; else merged into that layer).
     fill_masks: Vec<job::MaskSource>,
     fill_into: Option<serde_json::Value>,
+    /// The name for a new result layer (empty: "Dust removed (LaMa)").
+    fill_name: String,
     sources_at: Option<std::time::Instant>,
     sources_busy: bool,
     /// The (document, revision) the fill choices were read at.
@@ -182,6 +184,7 @@ impl App {
             fill_base: job::Base::Merged,
             fill_masks: Vec::new(),
             fill_into: None,
+            fill_name: String::new(),
             sources_at: None,
             sources_busy: false,
             sources_key: None,
@@ -293,7 +296,7 @@ impl App {
             self.log.push("Tick at least one mask".into());
             return;
         }
-        let fill = job::Fill { document: src.document.clone(), base: self.fill_base.clone(), masks: self.fill_masks.clone(), into: self.fill_into.clone() };
+        let fill = job::Fill { document: src.document.clone(), base: self.fill_base.clone(), masks: self.fill_masks.clone(), into: self.fill_into.clone(), name: self.fill_name.clone() };
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         self.log.clear();
@@ -606,13 +609,19 @@ impl App {
                 Some(id) => pixel_layers.iter().find(|l| &l.0 == id).map(|l| format!("Layer: {}", l.1)).unwrap_or_else(|| "A new layer".into()),
             };
             egui::ComboBox::from_id_salt("fill-into").selected_text(current).width(220.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.fill_into, None, "A new layer").on_hover_text("\"Dust removed (LaMa)\", \"… 2\", …: hide it to compare");
+                ui.selectable_value(&mut self.fill_into, None, "A new layer").on_hover_text("Named below; hide it to compare");
                 for (id, name) in &pixel_layers {
                     ui.selectable_value(&mut self.fill_into, Some(id.clone()), format!("Layer: {name}"))
                         .on_hover_text("Merged into this layer, inside the mask only (one undo step in PhotoCraft)");
                 }
             });
             ui.end_row();
+            if self.fill_into.is_none() {
+                ui.label("Layer name");
+                ui.add(egui::TextEdit::singleline(&mut self.fill_name).hint_text(job::DUST_LAYER).desired_width(220.0))
+                    .on_hover_text("Empty: \"Dust removed (LaMa)\". A name that is taken gets \" 2\", \" 3\", …");
+                ui.end_row();
+            }
         });
         ui.add_space(8.0);
         if ui

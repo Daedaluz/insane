@@ -151,7 +151,7 @@ fn main() -> Result<(), String> {
             println!("before: {} (mask channel {k})", before.display());
             println!("layers: {:?}", pc.layers(&doc)?);
             println!("channels: {:?}", pc.alpha_channels(&doc)?);
-            job::spawn_removal(job::Fill { document: doc.clone(), base: Base::Merged, masks: masks.clone(), into: None }, tx.clone(), || {});
+            job::spawn_removal(job::Fill { document: doc.clone(), base: Base::Merged, masks: masks.clone(), into: None, name: String::new() }, tx.clone(), || {});
             let s = wait(&rx, "lama", |m| matches!(m, Msg::Done(_) | Msg::Failed(_)));
             if s.failed.is_some() {
                 return Err("removal failed".into());
