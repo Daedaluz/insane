@@ -97,20 +97,77 @@ pub fn lama_available() -> bool {
 /// 50%, not grown (the channel already is the final mask). Writes the filled image to `output`;
 /// only the masked pixels differ from `input`. Returns the tool's report line.
 pub fn fill_from_channel(input: &Path, mask_channel: usize, output: &Path) -> Result<String, String> {
+    fill_from_channel_with(input, mask_channel, output, |_| {})
+}
+
+/// How far a LaMa run is, as the tool reports it: `done` of `total` (tiles; 0 of 0 for a step
+/// without parts) and what it is doing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillProgress {
+    pub done: u32,
+    pub total: u32,
+    pub text: String,
+}
+
+/// [`fill_from_channel`], calling `progress` for each step and tile while the tool runs.
+pub fn fill_from_channel_with(
+    input: &Path,
+    mask_channel: usize,
+    output: &Path,
+    mut progress: impl FnMut(FillProgress),
+) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
     let d = lama_dir();
-    let out = Command::new(d.join(".venv/bin/python"))
+    let mut child = Command::new(d.join(".venv/bin/python"))
         .arg("-I")
         .arg(d.join("lama_fill.py"))
         .arg(input)
         .arg(format!("channel:{mask_channel}"))
         .arg(output)
-        .args(["--threshold", "0.5", "--expand", "0"])
-        .output()
+        .args(["--threshold", "0.5", "--expand", "0", "--progress"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("cannot run LaMa: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    // stderr on its own thread, so a chatty tool cannot block on a full pipe.
+    let mut stderr = child.stderr.take().unwrap();
+    let errs = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let mut report = Vec::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(line) = line else { break };
+        match parse_progress(&line) {
+            Some(p) => progress(p),
+            None if !line.trim().is_empty() => report.push(line.trim().to_string()),
+            None => {}
+        }
+    }
+    let status = child.wait().map_err(|e| format!("LaMa: {e}"))?;
+    let err = errs.join().unwrap_or_default();
+    if !status.success() {
         return Err(format!("LaMa failed: {}", err.lines().filter(|l| !l.contains("Warning")).last().unwrap_or("")));
     }
-    Ok(text)
+    Ok(report.join("\n"))
+}
+
+/// "@progress DONE TOTAL TEXT", as `lama_fill.py --progress` writes it.
+fn parse_progress(line: &str) -> Option<FillProgress> {
+    let mut it = line.strip_prefix("@progress ")?.splitn(3, ' ');
+    let done = it.next()?.parse().ok()?;
+    let total = it.next()?.parse().ok()?;
+    Some(FillProgress { done, total, text: it.next().unwrap_or("").to_string() })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn progress_lines() {
+        let p = super::parse_progress("@progress 3 40 Tile 3 of 40").unwrap();
+        assert_eq!((p.done, p.total, p.text.as_str()), (3, 40, "Tile 3 of 40"));
+        assert!(super::parse_progress("lama: 100x100, 1% masked, 2.0 s").is_none());
+    }
 }

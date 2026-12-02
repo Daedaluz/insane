@@ -491,7 +491,28 @@ fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&ex).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let filled = ex.join(format!("{stem}-dust-removed-{stamp}.tif"));
-    let report = dust::fill_from_channel(&export, k, &filled);
+    // The tool's steps and tiles: the bar goes 0.2 → 0.85 over the tiles, with the time left.
+    let mut first_tile: Option<(std::time::Instant, u32)> = None;
+    let report = dust::fill_from_channel_with(&export, k, &filled, |p| {
+        if p.total == 0 {
+            send(Msg::Stage(format!("LaMa: {}", p.text)));
+            return;
+        }
+        let now = std::time::Instant::now();
+        let left = match first_tile {
+            Some((t0, d0)) if p.done > d0 => {
+                let per = now.duration_since(t0).as_secs_f32() / (p.done - d0) as f32;
+                let s = (per * (p.total - p.done) as f32).round() as u64;
+                if p.done < p.total { format!(", about {} left", if s >= 90 { format!("{} min", (s + 30) / 60) } else { format!("{s} s") }) } else { String::new() }
+            }
+            _ => {
+                first_tile = Some((now, p.done));
+                String::new()
+            }
+        };
+        send(Msg::Stage(format!("LaMa: {}{left}", p.text)));
+        send(Msg::Progress(0.2 + 0.65 * p.done as f32 / p.total as f32));
+    });
     let _ = std::fs::remove_file(&export);
     send(Msg::Log(report?));
     send(Msg::Progress(0.85));
