@@ -4101,6 +4101,7 @@ dependencies = [
 name = "filmscan-sane"
 version = "0.1.0"
 dependencies = [
+ "libloading 0.9.1",
  "thiserror 2.0.21",
 ]
 

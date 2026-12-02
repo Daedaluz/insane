@@ -1,6 +1,9 @@
 //! A small safe wrapper over libsane: list devices, open one, read and set options by name, and
 //! read a scan with progress and cancel. Blocking; run it on a worker thread. SANE allows one
 //! `sane_init` per process, so [`Sane`] is a process-wide handle (create it once).
+//!
+//! libsane is opened at run time, not linked: without SANE installed the program still starts,
+//! and [`Sane::init`] says SANE is missing ([`Error::Missing`]).
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
@@ -81,24 +84,117 @@ mod ffi {
 
     pub type Handle = *mut c_void;
 
-    unsafe extern "C" {
-        pub fn sane_init(version: *mut c_int, auth: *const c_void) -> Status;
-        pub fn sane_exit();
-        pub fn sane_get_devices(list: *mut *const *const Device, local_only: c_int) -> Status;
-        pub fn sane_open(name: *const c_char, handle: *mut Handle) -> Status;
-        pub fn sane_close(handle: Handle);
-        pub fn sane_get_option_descriptor(handle: Handle, option: c_int) -> *const OptionDescriptor;
-        pub fn sane_control_option(handle: Handle, option: c_int, action: c_int, value: *mut c_void, info: *mut c_int) -> Status;
-        pub fn sane_get_parameters(handle: Handle, params: *mut Parameters) -> Status;
-        pub fn sane_start(handle: Handle) -> Status;
-        pub fn sane_read(handle: Handle, data: *mut u8, max: c_int, len: *mut c_int) -> Status;
-        pub fn sane_cancel(handle: Handle);
-        pub fn sane_strstatus(status: Status) -> *const c_char;
+    /// libsane's entry points, looked up once in the library opened at run time.
+    struct Lib {
+        init: unsafe extern "C" fn(*mut c_int, *const c_void) -> Status,
+        exit: unsafe extern "C" fn(),
+        get_devices: unsafe extern "C" fn(*mut *const *const Device, c_int) -> Status,
+        open: unsafe extern "C" fn(*const c_char, *mut Handle) -> Status,
+        close: unsafe extern "C" fn(Handle),
+        get_option_descriptor: unsafe extern "C" fn(Handle, c_int) -> *const OptionDescriptor,
+        control_option: unsafe extern "C" fn(Handle, c_int, c_int, *mut c_void, *mut c_int) -> Status,
+        get_parameters: unsafe extern "C" fn(Handle, *mut Parameters) -> Status,
+        start: unsafe extern "C" fn(Handle) -> Status,
+        read: unsafe extern "C" fn(Handle, *mut u8, c_int, *mut c_int) -> Status,
+        cancel: unsafe extern "C" fn(Handle),
+        strstatus: unsafe extern "C" fn(Status) -> *const c_char,
+        _lib: libloading::Library,
+    }
+
+    /// The names libsane goes by.
+    const NAMES: &[&str] = &["libsane.so.1", "libsane.so", "libsane.1.dylib", "libsane.dylib"];
+
+    static LIB: std::sync::OnceLock<Result<Lib, String>> = std::sync::OnceLock::new();
+
+    /// Opens libsane (once); why not, if it cannot be.
+    pub fn load() -> Result<(), String> {
+        LIB.get_or_init(|| {
+            let mut why = Vec::new();
+            for &name in NAMES {
+                // SAFETY: loading libsane runs only its initialisers, which have no preconditions.
+                match unsafe { libloading::Library::new(name) } {
+                    Ok(lib) => return symbols(lib).map_err(|e| format!("{name}: {e}")),
+                    Err(e) => why.push(match std::error::Error::source(&e) {
+                        Some(detail) => format!("{e}: {detail}"),
+                        None => e.to_string(),
+                    }),
+                }
+            }
+            Err(why.into_iter().next().unwrap_or_else(|| "libsane not found".into()))
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
+    }
+
+    fn symbols(lib: libloading::Library) -> Result<Lib, libloading::Error> {
+        // SAFETY: the types are SANE's C API (sane.h), which these names have in every release.
+        unsafe {
+            Ok(Lib {
+                init: *lib.get(b"sane_init\0")?,
+                exit: *lib.get(b"sane_exit\0")?,
+                get_devices: *lib.get(b"sane_get_devices\0")?,
+                open: *lib.get(b"sane_open\0")?,
+                close: *lib.get(b"sane_close\0")?,
+                get_option_descriptor: *lib.get(b"sane_get_option_descriptor\0")?,
+                control_option: *lib.get(b"sane_control_option\0")?,
+                get_parameters: *lib.get(b"sane_get_parameters\0")?,
+                start: *lib.get(b"sane_start\0")?,
+                read: *lib.get(b"sane_read\0")?,
+                cancel: *lib.get(b"sane_cancel\0")?,
+                strstatus: *lib.get(b"sane_strstatus\0")?,
+                _lib: lib,
+            })
+        }
+    }
+
+    fn lib() -> &'static Lib {
+        LIB.get().and_then(|r| r.as_ref().ok()).expect("libsane is used before Sane::init loaded it")
+    }
+
+    pub unsafe fn sane_init(version: *mut c_int, auth: *const c_void) -> Status {
+        unsafe { (lib().init)(version, auth) }
+    }
+    pub unsafe fn sane_exit() {
+        unsafe { (lib().exit)() }
+    }
+    pub unsafe fn sane_get_devices(list: *mut *const *const Device, local_only: c_int) -> Status {
+        unsafe { (lib().get_devices)(list, local_only) }
+    }
+    pub unsafe fn sane_open(name: *const c_char, handle: *mut Handle) -> Status {
+        unsafe { (lib().open)(name, handle) }
+    }
+    pub unsafe fn sane_close(handle: Handle) {
+        unsafe { (lib().close)(handle) }
+    }
+    pub unsafe fn sane_get_option_descriptor(handle: Handle, option: c_int) -> *const OptionDescriptor {
+        unsafe { (lib().get_option_descriptor)(handle, option) }
+    }
+    pub unsafe fn sane_control_option(handle: Handle, option: c_int, action: c_int, value: *mut c_void, info: *mut c_int) -> Status {
+        unsafe { (lib().control_option)(handle, option, action, value, info) }
+    }
+    pub unsafe fn sane_get_parameters(handle: Handle, params: *mut Parameters) -> Status {
+        unsafe { (lib().get_parameters)(handle, params) }
+    }
+    pub unsafe fn sane_start(handle: Handle) -> Status {
+        unsafe { (lib().start)(handle) }
+    }
+    pub unsafe fn sane_read(handle: Handle, data: *mut u8, max: c_int, len: *mut c_int) -> Status {
+        unsafe { (lib().read)(handle, data, max, len) }
+    }
+    pub unsafe fn sane_cancel(handle: Handle) {
+        unsafe { (lib().cancel)(handle) }
+    }
+    pub unsafe fn sane_strstatus(status: Status) -> *const c_char {
+        unsafe { (lib().strstatus)(status) }
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// libsane could not be opened.
+    #[error("SANE is not installed ({0})")]
+    Missing(String),
     #[error("SANE: {what}: {status}")]
     Status { what: String, status: String },
     #[error("no option named {0}")]
@@ -127,11 +223,17 @@ fn text(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 
+/// Whether libsane can be opened (why not, if it cannot), without starting a session.
+pub fn available() -> std::result::Result<(), String> {
+    ffi::load()
+}
+
 /// The process's SANE session.
 pub struct Sane(());
 
 impl Sane {
     pub fn init() -> Result<Self> {
+        ffi::load().map_err(Error::Missing)?;
         let mut version = 0;
         check(unsafe { ffi::sane_init(&mut version, ptr::null()) }, "init")?;
         Ok(Sane(()))

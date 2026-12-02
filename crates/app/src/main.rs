@@ -903,6 +903,19 @@ impl App {
     /// Scan: the scanner, the scan settings, Quick scan and Scan; Open a saved scan.
     fn scan_tab(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
+        if let Err(e) = filmscan_sane::available() {
+            ui.label(egui::RichText::new("SANE is not installed, so scanning is off.").strong());
+            ui.label(
+                egui::RichText::new(format!(
+                    "Install SANE (the sane package; for the OpticFilm 8200i's exposure and cleaner infrared, a build with its fixes) \
+                     and start Film Scan again. Saved scans open as usual, and masks and dust removal work. ({e})"
+                ))
+                .small(),
+            );
+            ui.add_space(14.0);
+            ui.add_enabled_ui(!busy, |ui| self.open_controls(ui));
+            return;
+        }
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Scanner");

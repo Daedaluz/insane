@@ -34,15 +34,17 @@ which does those on its main thread.
 |---|---|
 | `crates/app` | `filmscan`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
 | `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
-| `crates/sane` | a small safe wrapper over libsane |
+| `crates/sane` | a small safe wrapper over libsane, loaded at run time |
 | `crates/inpaint` | dust and object filling with LaMa on the GPU: big-lama in Burn (Vulkan, f16), its TorchScript weights read and downloaded, tiles, objects |
 | `crates/photocraft` | PhotoCraft's control channel (craft-automation's client): documents, layers, masks, fills |
 | `plugins/dust-mask` | the Infrared Dust Mask plug-in for PhotoCraft (WebAssembly), also used natively |
 
 ## Needs
 
-- SANE with the OpticFilm 8200i fixes (gray scans, the `exposure` option): the
-  `sane-opticfilm8200i-git` package.
+- SANE, for scanning; opened at run time, so without it Film Scan still starts (saved scans,
+  masks and dust removal work). Stock SANE scans the 8200i in colour and infrared; its fixes
+  (the `sane-opticfilm8200i-git` package: the `exposure` option, infrared dark shading, gray
+  scans) add Film Scan's exposure setting and a cleaner infrared.
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
   Film Scan starts its own PhotoCraft (control port 7879) and reuses it while it runs.
 - For dust removal, LaMa: big-lama's weights (`big-lama.pt`, 206 MB, downloaded from the Dust tab
