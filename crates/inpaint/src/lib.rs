@@ -7,6 +7,12 @@
 //! mirrored out to the tile's size), and only the cell's own holes are taken from it. Where a cell
 //! has dust in only a few places, those places get [`SMALL`]-px tiles instead, when that is
 //! cheaper (a small tile costs about a quarter of a big one).
+//!
+//! Large regions (objects: a car, a sign; see [`objects`]) are not tiled: after the dust, each is
+//! filled in one pass from a crop with its own size of picture around it, scaled down to a tile
+//! when larger, with grain added back and a soft edge.
+
+pub mod objects;
 
 #[allow(clippy::all, unused, non_snake_case)]
 mod lama512 {
@@ -97,39 +103,55 @@ impl Lama {
         out.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e| format!("{e:?}"))
     }
 
-    /// Fills the holes of an 8-bit RGB image (`rgb8`, w x h x 3; `hole`, w x h, non-zero = dust).
-    /// Returns the image as 0..1 RGB with the holes filled (elsewhere `rgb8` / 255) and what was
+    /// Fills the holes of an 8-bit RGB image (`rgb8`, w x h x 3; `hole`, w x h, non-zero = to
+    /// fill): dust in tiles, then objects. Returns the fill (0..1 RGB) and how much of it to take
+    /// per pixel (1 in the holes, less in the soft edge around objects, 0 elsewhere), and what was
     /// done.
-    pub fn fill(
-        &self,
-        w: usize,
-        h: usize,
-        rgb8: &[u8],
-        hole: &[u8],
-        mut progress: impl FnMut(Progress),
-    ) -> Result<(Vec<f32>, Report), String> {
+    pub fn fill(&self, w: usize, h: usize, rgb8: &[u8], hole: &[u8], mut progress: impl FnMut(Progress)) -> Result<Filled, String> {
         assert_eq!(rgb8.len(), w * h * 3);
         assert_eq!(hole.len(), w * h);
         let t = Instant::now();
-        let mut out: Vec<f32> = rgb8.iter().map(|&v| v as f32 / 255.0).collect();
-        let jobs = plan(w, h, hole);
-        let total = jobs.len();
+        let mut out = Filled { rgb: rgb8.iter().map(|&v| v as f32 / 255.0).collect(), alpha: vec![0.0; w * h], report: Report::default() };
+        // FILMSCAN_NO_OBJECTS=1: everything as dust, in tiles (for comparing).
+        let (objs, in_object) = if std::env::var_os("FILMSCAN_NO_OBJECTS").is_some() { (Vec::new(), vec![false; w * h]) } else { objects::split(w, h, hole) };
+        let dust: Vec<u8> = hole.iter().zip(&in_object).map(|(&v, &o)| (v != 0 && !o) as u8).collect();
+        let jobs = plan(w, h, &dust);
+        let total = jobs.len() + objs.len();
         progress(Progress::Tiles { done: 0, total });
         for (n, &(size, cell)) in jobs.iter().enumerate() {
-            fill_cell(self, w, h, rgb8, hole, &mut out, size, cell)?;
+            fill_cell(self, w, h, rgb8, &dust, &mut out, size, cell)?;
             progress(Progress::Tiles { done: n + 1, total });
+        }
+        if !objs.is_empty() {
+            // The objects' context without the dust.
+            let clean: Vec<u8> = out.rgb.iter().map(|v| (v * 255.0 + 0.5) as u8).collect();
+            for (n, o) in objs.iter().enumerate() {
+                fill_object(self, w, h, &clean, &in_object, &mut out, *o)?;
+                progress(Progress::Tiles { done: jobs.len() + n + 1, total });
+            }
         }
         let big = jobs.iter().filter(|j| j.0 == BIG).count();
         let masked = hole.iter().filter(|&&v| v != 0).count() as f32 / hole.len().max(1) as f32;
-        Ok((out, Report { big, small: total - big, masked, seconds: t.elapsed().as_secs_f32() }))
+        out.report = Report { big, small: jobs.len() - big, objects: objs.len(), masked, seconds: t.elapsed().as_secs_f32() };
+        Ok(out)
     }
 }
 
+/// A fill: per pixel the filled colour and how much of it to take.
+pub struct Filled {
+    /// w x h x 3, 0..1.
+    pub rgb: Vec<f32>,
+    /// w x h, 0..1.
+    pub alpha: Vec<f32>,
+    pub report: Report,
+}
+
 /// What a fill did.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     pub big: usize,
     pub small: usize,
+    pub objects: usize,
     /// The share of the image that is dust.
     pub masked: f32,
     pub seconds: f32,
@@ -139,10 +161,12 @@ impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "LaMa (GPU): {:.2}% masked, {} tiles of {BIG} px and {} of {SMALL} px, {:.1} s",
+            "LaMa (GPU): {:.2}% masked, {} tiles of {BIG} px and {} of {SMALL} px, {} object{}, {:.1} s",
             self.masked * 100.0,
             self.big,
             self.small,
+            self.objects,
+            if self.objects == 1 { "" } else { "s" },
             self.seconds
         )
     }
@@ -201,7 +225,7 @@ fn sym(i: usize, n: usize) -> usize {
 
 /// Fills the holes of `cell` with a `size` px tile around it.
 #[allow(clippy::too_many_arguments)]
-fn fill_cell(lama: &Lama, w: usize, h: usize, rgb8: &[u8], hole: &[u8], out: &mut [f32], size: usize, cell: Cell) -> Result<(), String> {
+fn fill_cell(lama: &Lama, w: usize, h: usize, rgb8: &[u8], hole: &[u8], out: &mut Filled, size: usize, cell: Cell) -> Result<(), String> {
     let (y0, y1, x0, x1) = cell;
     let (a0, b0) = (y0.saturating_sub(MARGIN), x0.saturating_sub(MARGIN));
     let (a1, b1) = ((y1 + MARGIN).min(h), (x1 + MARGIN).min(w));
@@ -225,9 +249,100 @@ fn fill_cell(lama: &Lama, w: usize, h: usize, rgb8: &[u8], hole: &[u8], out: &mu
             if hole[y * w + x] != 0 {
                 let (i, j) = (y - a0, x - b0);
                 for c in 0..3 {
-                    out[(y * w + x) * 3 + c] = f[c * plane + i * size + j].clamp(0.0, 1.0);
+                    out.rgb[(y * w + x) * 3 + c] = f[c * plane + i * size + j].clamp(0.0, 1.0);
                 }
+                out.alpha[y * w + x] = 1.0;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Fills object `o` (its pixels: `in_object` inside its box) in one pass: from a crop with its own
+/// size of picture around it, scaled down to a big tile when larger and the fill scaled back up,
+/// with the crop's grain added where it was scaled, and a soft edge FEATHER px wide.
+fn fill_object(lama: &Lama, w: usize, h: usize, rgb8: &[u8], in_object: &[bool], out: &mut Filled, o: objects::Object) -> Result<(), String> {
+    let c = objects::crop(o, w, h);
+    let (ch, cw) = (c.y1 - c.y0, c.x1 - c.x0);
+    let long = ch.max(cw);
+    let (size, k) = if long <= SMALL { (SMALL, 1.0) } else if long <= BIG { (BIG, 1.0) } else { (BIG, BIG as f32 / long as f32) };
+    let (dh, dw) = (((ch as f32 * k).round() as usize).clamp(1, size), ((cw as f32 * k).round() as usize).clamp(1, size));
+    // The crop's colour planes and mask, then scaled to dh x dw.
+    let planes: Vec<Vec<f32>> = (0..3)
+        .map(|ch_| (c.y0..c.y1).flat_map(|y| (c.x0..c.x1).map(move |x| rgb8[(y * w + x) * 3 + ch_] as f32 / 255.0)).collect())
+        .collect();
+    let mask: Vec<f32> = (c.y0..c.y1).flat_map(|y| (c.x0..c.x1).map(move |x| in_object[y * w + x] as u8 as f32)).collect();
+    let (small, small_mask) = if k < 1.0 {
+        let p: Vec<Vec<f32>> = planes.iter().map(|p| objects::shrink(p, cw, ch, dw, dh)).collect();
+        // Any part of the object in a scaled pixel makes it hole.
+        let m = objects::shrink(&mask, cw, ch, dw, dh).into_iter().map(|v| (v > 0.0) as u8 as f32).collect();
+        (p, m)
+    } else {
+        (planes.clone(), mask.clone())
+    };
+    // Mirrored out to the tile, as the dust tiles are.
+    let plane = size * size;
+    let mut img = vec![0f32; 3 * plane];
+    let mut msk = vec![0f32; plane];
+    for i in 0..size {
+        let y = sym(i, dh);
+        for j in 0..size {
+            let x = sym(j, dw);
+            for ch_ in 0..3 {
+                img[ch_ * plane + i * size + j] = small[ch_][y * dw + x];
+            }
+            msk[i * size + j] = small_mask[y * dw + x];
+        }
+    }
+    let f = lama.run(size, img, msk)?;
+    let fill: Vec<Vec<f32>> = (0..3).map(|ch_| (0..dh).flat_map(|y| (0..dw).map(move |x| (y, x))).map(|(y, x)| f[ch_ * plane + y * size + x]).collect()).collect();
+    // The region written: the object's box and the soft edge around it, within the crop.
+    let f_ = objects::FEATHER;
+    let (ry0, ry1, rx0, rx1) = (o.y0.saturating_sub(f_).max(c.y0), (o.y1 + f_).min(c.y1), o.x0.saturating_sub(f_).max(c.x0), (o.x1 + f_).min(c.x1));
+    let (rh, rw) = (ry1 - ry0, rx1 - rx0);
+    // Grain: where the fill was scaled up it lacks the film's finest structure (what a blur at
+    // the scale lost removes). Synthesized, not copied (copies carry bits of signs and edges):
+    // noise with that same high-pass, as strong as the grain in the flattest parts around the
+    // object. FILMSCAN_NO_GRAIN=1 leaves it out (for comparing).
+    let grain: Option<Vec<Vec<f32>>> = (k < 1.0 && std::env::var_os("FILMSCAN_NO_GRAIN").is_none()).then(|| {
+        let r = (1.0 / k).ceil() as usize;
+        let hp: Vec<Vec<f32>> = planes.iter().map(|p| p.iter().zip(objects::blur(p, cw, ch, r)).map(|(a, b)| a - b).collect()).collect();
+        let strength = objects::grain_strength(&hp, &mask, cw, ch);
+        let mut rng = objects::Rng::new(0x5eed ^ ((o.y0 as u64) << 20) ^ o.x0 as u64);
+        (0..3)
+            .map(|c_| {
+                let n: Vec<f32> = (0..rh * rw).map(|_| rng.normal()).collect();
+                let nb = objects::blur(&n, rw, rh, r);
+                let hn: Vec<f32> = n.iter().zip(nb).map(|(a, b)| a - b).collect();
+                let sd = (hn.iter().map(|v| v * v).sum::<f32>() / hn.len().max(1) as f32).sqrt().max(1e-6);
+                hn.into_iter().map(|v| v / sd * strength[c_]).collect()
+            })
+            .collect()
+    });
+    let inside: Vec<bool> = (ry0..ry1).flat_map(|y| (rx0..rx1).map(move |x| in_object[y * w + x])).collect();
+    let dist = objects::near(&inside, rw, rh, f_);
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            let q = (y - ry0) * rw + (x - rx0);
+            let d = dist[q] as usize;
+            if d > f_ {
+                continue;
+            }
+            let a = if d == 0 { 1.0 } else { (f_ + 1 - d) as f32 / (f_ + 1) as f32 };
+            let p = y * w + x;
+            if out.alpha[p] >= a {
+                continue;
+            }
+            let (cy, cx) = (y - c.y0, x - c.x0);
+            let (sy, sx) = ((cy as f32 + 0.5) * dh as f32 / ch as f32 - 0.5, (cx as f32 + 0.5) * dw as f32 / cw as f32 - 0.5);
+            for c_ in 0..3 {
+                let mut v = objects::sample(&fill[c_], dw, dh, sy, sx);
+                if let Some(g) = &grain {
+                    v += g[c_][q];
+                }
+                out.rgb[p * 3 + c_] = v.clamp(0.0, 1.0);
+            }
+            out.alpha[p] = a;
         }
     }
     Ok(())

@@ -590,10 +590,10 @@ pub fn fill_on_gpu(input: &std::path::Path, mask: usize, output: &std::path::Pat
     }
     progress(0, 0, "Loading LaMa on the GPU");
     let lama = filmscan_inpaint::Lama::load()?;
-    let (filled, report) = lama.fill(w, h, &rgb8, &hole, |p| match p {
+    let filled = lama.fill(w, h, &rgb8, &hole, |p| match p {
         filmscan_inpaint::Progress::Step(t) => progress(0, 0, &t),
         filmscan_inpaint::Progress::Tiles { done: 0, total } => {
-            progress(0, total as u32, &format!("{total} tiles on the GPU (the first also compiles its code)"))
+            progress(0, total as u32, &format!("{total} tiles and objects on the GPU (the first also compiles its code)"))
         }
         filmscan_inpaint::Progress::Tiles { done, total } => progress(done as u32, total as u32, &format!("Tile {done} of {total}")),
     })?;
@@ -602,7 +602,12 @@ pub fn fill_on_gpu(input: &std::path::Path, mask: usize, output: &std::path::Pat
     let plane = |c: usize| Plane {
         w,
         h,
-        px: (0..n).map(|p| if hole[p] != 0 { filled[p * 3 + c] } else { raw.data[p * s + c] as f32 / 65535.0 }).collect(),
+        px: (0..n)
+            .map(|p| {
+                let (a, orig) = (filled.alpha[p], raw.data[p * s + c] as f32 / 65535.0);
+                if a > 0.0 { orig * (1.0 - a) + filled.rgb[p * 3 + c] * a } else { orig }
+            })
+            .collect(),
     };
     let (r, g, b) = (plane(0), plane(1), plane(2));
     let img = tiff::Rgbi {
@@ -616,7 +621,7 @@ pub fn fill_on_gpu(input: &std::path::Path, mask: usize, output: &std::path::Pat
         meta: raw.meta.clone(),
     };
     tiff::write(output, &img).map_err(|e| e.to_string())?;
-    Ok(format!("{report}, {w}x{h}"))
+    Ok(format!("{}, {w}x{h}", filled.report))
 }
 
 /// A small 8-bit preview: auto levels per channel on the gamma-encoded colour.
