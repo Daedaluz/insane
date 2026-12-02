@@ -796,7 +796,27 @@ impl PhotoCraft {
         let _ = self.run("layer.select", json!({ "layer": id }));
         let _ = self.run("channel.target", json!({ "channel": "mask" }));
         let _ = self.run("tools.setColors", json!({ "foreground": "#ffffff", "background": "#000000" }));
+        let _ = self.full_strength_brush();
         Ok(kept)
+    }
+
+    /// The brush at full opacity and flow in Normal mode, so a stroke on a mask marks it fully (a
+    /// 10% brush, e.g. after pressing 1, leaves a faint green that LaMa ignores). Says what it
+    /// changed, if anything.
+    pub fn full_strength_brush(&mut self) -> Option<String> {
+        let b = self.run("brush.get", json!({})).ok()?;
+        let num = |k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(1.0);
+        let (opacity, flow) = (num("opacity"), num("flow"));
+        let mode = b.get("mode").and_then(Value::as_str).unwrap_or("Normal").to_string();
+        if opacity >= 0.999 && flow >= 0.999 && mode == "Normal" {
+            return None;
+        }
+        self.run("tools.setBrush", json!({ "opacity": 1.0, "flow": 1.0, "mode": "Normal" })).ok()?;
+        Some(format!(
+            "the brush was at {:.0}% opacity, {:.0}% flow, {mode}: set to 100%, 100%, Normal, so strokes mark the mask fully",
+            opacity * 100.0,
+            flow * 100.0
+        ))
     }
 
     /// Puts `document` into a state where painting changes the dust mask: the mask layer
@@ -854,6 +874,9 @@ impl PhotoCraft {
         self.run("layer.select", json!({ "layer": mask.id }))?;
         self.run("channel.target", json!({ "channel": "mask" }))?;
         let _ = self.run("tools.setColors", json!({ "foreground": "#ffffff", "background": "#000000" }));
+        if let Some(n) = self.full_strength_brush() {
+            notes.push(n);
+        }
         let state = self.run("document.inspect", json!({ "document": i }))?;
         let target = &state["channels"]["target"]["kind"];
         if target != "layerMask" {
