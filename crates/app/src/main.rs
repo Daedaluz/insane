@@ -108,6 +108,8 @@ struct App {
     remask_busy: bool,
     /// Which layer's mask a rebuild replaces.
     remask_target: RemaskTarget,
+    /// The name for a new mask layer (empty: "Dust mask").
+    mask_name: String,
     /// Rebuild only inside PhotoCraft's selection.
     within_selection: bool,
     /// What the active PhotoCraft document offers to fill, the choices, and when it was last read.
@@ -177,6 +179,7 @@ impl App {
             side: (side_tx, side_rx),
             remask_busy: false,
             remask_target: RemaskTarget::Auto,
+            mask_name: String::new(),
             within_selection: false,
             show_infrared: false,
             paint_over: Default::default(),
@@ -355,9 +358,9 @@ impl App {
                 }
                 Msg::RemaskDone(made) => {
                     self.remask_busy = false;
-                    // A new layer was made: rebuild into it from now on.
+                    // A new layer was made: Into is that layer from now on.
                     if let Some(id) = made {
-                        if self.remask_target != RemaskTarget::Auto {
+                        if self.remask_layer().is_none() {
                             self.remask_target = RemaskTarget::Layer(id);
                         }
                     }
@@ -468,43 +471,89 @@ impl App {
         }
     }
 
-    /// The dust mask from the infrared: sensitivity, which layer it goes into, Rebuild now.
-    fn mask_controls(&mut self, ui: &mut Ui) {
-        let has_ir = self.sources.as_ref().is_some_and(|s| s.channels.iter().any(|c| c == "Infrared"));
-        ui.add_enabled_ui(has_ir, |ui| {
-            egui::Grid::new("remask").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label("Sensitivity");
-                let r = ui
-                    .add(egui::Slider::new(&mut self.settings.sensitivity, 1.0..=100.0).step_by(1.0))
-                    .on_hover_text("Letting go rebuilds the mask below from the infrared (replacing hand edits in it; Undo in PhotoCraft brings them back). Also used when scanning.");
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                    self.remask(self.settings.sensitivity);
+    /// Which mask layer the buttons work on (Into), a new one's name, and Create mask.
+    fn mask_target_controls(&mut self, ui: &mut Ui, busy: bool) {
+        egui::Grid::new("mask-into").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label("Into");
+            let current = self.remask_label();
+            let layers: Vec<(serde_json::Value, String)> = self
+                .sources
+                .as_ref()
+                .map(|s| s.layers.iter().filter(|l| l.is_mask_layer()).map(|l| (l.id.clone(), l.name.clone())).collect())
+                .unwrap_or_default();
+            egui::ComboBox::from_id_salt("remask-into").selected_text(current).width(240.0).show_ui(ui, |ui| {
+                for (id, name) in layers {
+                    ui.selectable_value(&mut self.remask_target, RemaskTarget::Layer(id), format!("{name} (its mask)"));
                 }
+                ui.selectable_value(&mut self.remask_target, RemaskTarget::New, "New mask layer");
+            })
+            .response
+            .on_hover_text("The mask layer Build from IR, Create mask and Ready to paint work on");
+            ui.end_row();
+            if self.remask_layer().is_none() {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.mask_name).hint_text(job::MASK_LAYER).desired_width(240.0))
+                    .on_hover_text("The new mask layer's name; a name that is taken gets \" 2\", \" 3\", …");
                 ui.end_row();
-                ui.label("Into");
-                let current = self.remask_label();
-                let layers: Vec<(serde_json::Value, String)> = self
-                    .sources
-                    .as_ref()
-                    .map(|s| s.layers.iter().filter(|l| l.is_mask_layer()).map(|l| (l.id.clone(), l.name.clone())).collect())
-                    .unwrap_or_default();
-                egui::ComboBox::from_id_salt("remask-into").selected_text(current).width(240.0).show_ui(ui, |ui| {
-                    for (id, name) in layers {
-                        ui.selectable_value(&mut self.remask_target, RemaskTarget::Layer(id), format!("{name} (its mask)"));
-                    }
-                    ui.selectable_value(&mut self.remask_target, RemaskTarget::New, "New mask layer");
-                });
-                ui.end_row();
+            }
+        });
+        let new = self.remask_layer().is_none();
+        let doc = self.sources.as_ref().map(|s| s.document.clone());
+        let b = ui
+            .add_enabled(!busy && !self.remask_busy && doc.is_some(), egui::Button::new(if new { "Create mask" } else { "Empty its mask" }))
+            .on_hover_text(if new {
+                "A new green mask layer with an empty mask, to paint white over what to fill (hairs, scratches, things the infrared missed)"
+            } else {
+                "Empties this layer's mask to paint it again from scratch (Undo in PhotoCraft brings it back)"
             });
-            let has_sel = self.sources.as_ref().is_some_and(|s| s.has_selection);
-            ui.checkbox(&mut self.within_selection, if has_sel { "Only inside the selection" } else { "Only inside the selection (none in PhotoCraft now)" })
-                .on_hover_text("Select an area in PhotoCraft (lasso, marquee, …): specks are only looked for there, and the mask elsewhere stays as it is. The selection stays, so the slider can be tried again on the same area; select a little generously, specks right at its edge can be missed. Unticked, a rebuild searches the whole frame and drops the selection.");
-            if ui.add_enabled(!self.remask_busy, egui::Button::new("Rebuild now")).clicked() {
+        if b.clicked() {
+            if let Some(doc) = doc {
+                self.remask_busy = true;
+                let ctx = self.ctx.clone();
+                job::spawn_empty_mask(doc, self.remask_layer(), self.mask_name.clone(), self.side.0.clone(), move || ctx.request_repaint());
+            }
+        }
+    }
+
+    /// The dust mask from the infrared: sensitivity with Build from IR, only inside the
+    /// selection, the infrared view. Only with an infrared scan.
+    fn infrared_controls(&mut self, ui: &mut Ui, busy: bool) {
+        let has_ir = self.sources.as_ref().is_some_and(|s| s.channels.iter().any(|c| c == "Infrared"));
+        if !has_ir {
+            ui.label(
+                egui::RichText::new(if self.sources.is_some() {
+                    "This document has no Infrared channel (scanned without infrared): paint the mask by hand."
+                } else {
+                    "Open a scan with infrared in PhotoCraft."
+                })
+                .small()
+                .italics(),
+            );
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Sensitivity");
+            ui.add(egui::Slider::new(&mut self.settings.sensitivity, 1.0..=100.0).step_by(1.0))
+                .on_hover_text("How faint a speck in the infrared still counts as dust. Also used when scanning.");
+            let b = ui
+                .add_enabled(!busy && !self.remask_busy, egui::Button::new("Build from IR"))
+                .on_hover_text("Builds the mask in Into from the infrared at this sensitivity (replacing hand edits in it; Undo in PhotoCraft brings them back)");
+            if b.clicked() {
                 self.remask(self.settings.sensitivity);
             }
         });
-        if !has_ir {
-            ui.label(egui::RichText::new("The active PhotoCraft document has no Infrared channel.").small().italics());
+        let has_sel = self.sources.as_ref().is_some_and(|s| s.has_selection);
+        ui.checkbox(&mut self.within_selection, if has_sel { "Only inside the selection" } else { "Only inside the selection (none in PhotoCraft now)" })
+            .on_hover_text("Select an area in PhotoCraft (lasso, marquee, …): specks are only looked for there, and the mask elsewhere stays as it is. The selection stays, so another sensitivity can be tried on the same area; select a little generously, specks right at its edge can be missed. Unticked, Build from IR searches the whole frame and drops the selection.");
+        if ui
+            .checkbox(&mut self.show_infrared, "Show the infrared under the mask")
+            .on_hover_text("A view-only grey layer \"Infrared (view)\" below the mask layer; Remove dust hides it")
+            .changed()
+        {
+            let ctx = self.ctx.clone();
+            if let Some(src) = &self.sources {
+                job::spawn_show_infrared(src.document.clone(), self.remask_layer(), self.show_infrared, self.side.0.clone(), move || ctx.request_repaint());
+            }
         }
     }
 
@@ -717,7 +766,7 @@ impl App {
         self.remask_busy = true;
         let ctx = self.ctx.clone();
         let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-        job::spawn_remask(src.document.clone(), target, within, sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+        job::spawn_remask(src.document.clone(), target, self.mask_name.clone(), within, sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
     }
 
     /// Turns the next scans, the preview and the last scan's document in PhotoCraft.
@@ -968,7 +1017,7 @@ impl App {
         ui.add_enabled_ui(!busy, |ui| self.open_controls(ui));
     }
 
-    /// Mask: the dust mask from the infrared, new empty masks, the infrared view.
+    /// Mask: which mask layer, building it from the infrared, correcting it by hand.
     fn mask_tab(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
         match &self.sources {
@@ -976,67 +1025,56 @@ impl App {
             None => ui.label(egui::RichText::new("Open a scan in PhotoCraft (Scan tab) to work on its masks.").small().italics()),
         };
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("Dust mask from the infrared").strong());
+        ui.label(egui::RichText::new("Mask layer").strong());
         ui.label(
             egui::RichText::new(
-                "A green layer in PhotoCraft whose layer mask is the dust found in the infrared. Paint its mask \
-                 there to correct it (white = dust, black = keep).",
+                "A green layer in PhotoCraft whose layer mask marks what to fill (white = fill, black = keep). \
+                 Remove dust fills the masks chosen there.",
             )
             .small(),
         );
-        self.mask_controls(ui);
+        self.mask_target_controls(ui, busy);
         ui.add_space(10.0);
-        if ui
-            .checkbox(&mut self.show_infrared, "Show the infrared under the mask")
-            .on_hover_text("A view-only grey layer \"Infrared (view)\" below the mask layer; Remove dust hides it")
-            .changed()
-        {
-            let ctx = self.ctx.clone();
-            match &self.sources {
-                Some(src) => job::spawn_show_infrared(src.document.clone(), self.remask_layer(), self.show_infrared, self.side.0.clone(), move || ctx.request_repaint()),
-                None => self.log.push("Open a scan in PhotoCraft first".into()),
-            }
-        }
+        ui.label(egui::RichText::new("From the infrared").strong());
+        self.infrared_controls(ui, busy);
         ui.add_space(10.0);
-        ui.label(egui::RichText::new("By hand").strong());
+        ui.label(egui::RichText::new("Manual corrections").strong());
         ui.label(
             egui::RichText::new(
-                "Sets PhotoCraft up to paint the mask: the mask layer shown and selected, its mask the paint \
-                 target, no selection, white on black.",
+                "Paint the mask in PhotoCraft: white adds what the infrared missed (hairs, scratches), black \
+                 removes false marks. Ready to paint sets PhotoCraft up for it.",
             )
             .small(),
         );
+        let has_ir = self.sources.as_ref().is_some_and(|s| s.channels.iter().any(|c| c == "Infrared"));
         ui.horizontal(|ui| {
             ui.label("Paint over");
             ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Scan, "Scan")
                 .on_hover_text("The scan as it is: the infrared view and the Dust removed layers are hidden, so the dust shows");
-            ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Infrared, "Infrared")
-                .on_hover_text("The infrared view, right under the mask: the dust as the infrared sees it");
+            ui.add_enabled_ui(has_ir, |ui| {
+                ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Infrared, "Infrared")
+                    .on_hover_text("The infrared view, right under the mask: the dust as the infrared sees it");
+            });
         });
-        let has_doc = self.sources.is_some() || self.last_doc.is_some();
+        if !has_ir && self.paint_over == filmscan_photocraft::Reference::Infrared {
+            self.paint_over = filmscan_photocraft::Reference::Scan;
+        }
+        let target = self.remask_layer();
+        let doc = self.sources.as_ref().map(|s| s.document.clone()).or(self.last_doc.clone());
         if ui
-            .add_enabled(!busy && has_doc, egui::Button::new("Ready to paint"))
-            .on_hover_text("Fixes a PhotoCraft state where painting seems to do nothing (another layer, channel or selection targeted)")
+            .add_enabled(!busy && doc.is_some() && target.is_some(), egui::Button::new("Ready to paint"))
+            .on_hover_text(if target.is_some() {
+                "The mask layer in Into shown and selected, its mask the paint target, no selection, white on black, the brush at full strength"
+            } else {
+                "Choose a mask layer in Into first (or Create mask)"
+            })
             .clicked()
         {
-            let doc = self.sources.as_ref().map(|s| s.document.clone()).or(self.last_doc.clone());
             if let Some(doc) = doc {
                 self.show_infrared = self.paint_over == filmscan_photocraft::Reference::Infrared;
                 let ctx = self.ctx.clone();
-                job::spawn_ready_to_paint(doc, self.remask_layer(), self.paint_over, self.side.0.clone(), move || ctx.request_repaint());
+                job::spawn_ready_to_paint(doc, target, self.paint_over, self.side.0.clone(), move || ctx.request_repaint());
             }
-        }
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(
-                "For hairs and scratches the infrared missed: a new, empty mask layer to paint white over them \
-                 (the current one is kept, hidden, as a pass).",
-            )
-            .small(),
-        );
-        if ui.add_enabled(!busy, egui::Button::new("New empty mask")).clicked() {
-            let ctx = self.ctx.clone();
-            job::spawn_new_mask(self.last_doc.clone(), self.side.0.clone(), move || ctx.request_repaint());
         }
     }
 }

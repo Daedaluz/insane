@@ -767,37 +767,48 @@ impl PhotoCraft {
         }
     }
 
-    /// Starts a new, empty dust mask to paint by hand: the current layer `layer` (if any) is kept,
-    /// hidden, as "`layer` (pass N)", and a new green fill layer `layer` with an all-black layer
-    /// mask goes on top, its mask targeted for painting with white as the foreground colour.
-    pub fn new_empty_mask_layer(&mut self, document: &str, layer: &str) -> Result<String, String> {
+    /// An empty mask to paint by hand: with `target`, that layer's mask emptied (all black; Undo
+    /// in PhotoCraft brings it back); else a new green fill layer at the top named `new_name` (or
+    /// the next free "`new_name` 2", …) with an all-black layer mask. Either way the layer is
+    /// selected, its mask targeted, white on black, the brush at full strength. Returns the
+    /// layer's id and name.
+    pub fn empty_mask(&mut self, document: &str, target: Option<&Value>, new_name: &str) -> Result<(Value, String), String> {
         self.activate(document)?;
         let _ = self.run("select.deselect", json!({}));
-        let layers = self.layers(document)?;
-        let passes = layers.iter().filter(|l| l.1.starts_with(&format!("{layer} (pass "))).count();
-        let mut kept = String::new();
-        if let Some((id, _, _)) = layers.iter().find(|l| l.1 == layer) {
-            kept = format!("{layer} (pass {})", passes + 1);
-            self.run("layer.setProps", json!({ "layer": id, "name": kept, "visible": false }))?;
-        }
-        if let Some((top, _, _)) = self.layers(document)?.into_iter().next() {
-            self.run("layer.select", json!({ "layer": top }))?;
-        }
-        self.run("layer.newFillLayer.solidColor", json!({ "color": "#00ff00" }))?;
-        let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
-        self.run("layer.rasterize.fillContent", json!({ "layer": id.clone() }))?;
-        let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
-        if self.fill_sources(document)?.layers.iter().any(|l| l.id == id && l.has_mask) {
-            self.run("layer.layerMask.delete", json!({ "layer": id.clone() }))?;
-        }
-        self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
-        self.run("layer.setProps", json!({ "layer": id.clone(), "name": layer, "opacity": 0.7, "locks": mask_layer_locks() }))?;
-        self.run("layer.setLabelColor", json!({ "layer": id.clone(), "color": MASK_LABEL }))?;
-        let _ = self.run("layer.select", json!({ "layer": id }));
+        let id = match target {
+            Some(t) => {
+                if self.fill_sources(document)?.layers.iter().any(|l| &l.id == t && l.has_mask) {
+                    self.run("layer.layerMask.delete", json!({ "layer": t.clone() }))?;
+                }
+                self.run("layer.layerMask.hideAll", json!({ "layer": t.clone() }))?;
+                t.clone()
+            }
+            None => {
+                let name = self.free_layer_name(document, new_name)?;
+                if let Some((top, _, _)) = self.layers(document)?.into_iter().next() {
+                    self.run("layer.select", json!({ "layer": top }))?;
+                }
+                self.run("layer.newFillLayer.solidColor", json!({ "color": "#00ff00" }))?;
+                let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
+                self.run("layer.rasterize.fillContent", json!({ "layer": id.clone() }))?;
+                let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
+                if self.fill_sources(document)?.layers.iter().any(|l| l.id == id && l.has_mask) {
+                    self.run("layer.layerMask.delete", json!({ "layer": id.clone() }))?;
+                }
+                self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
+                self.run("layer.setProps", json!({ "layer": id.clone(), "name": name, "opacity": 0.7, "locks": mask_layer_locks() }))?;
+                self.run("layer.setLabelColor", json!({ "layer": id.clone(), "color": MASK_LABEL }))?;
+                id
+            }
+        };
+        let _ = self.run("layer.setProps", json!({ "layer": id.clone(), "visible": true }));
+        let _ = self.run("layer.layerMask.enabled", json!({ "layer": id.clone(), "enabled": true }));
+        let _ = self.run("layer.select", json!({ "layer": id.clone() }));
         let _ = self.run("channel.target", json!({ "channel": "mask" }));
         let _ = self.run("tools.setColors", json!({ "foreground": "#ffffff", "background": "#000000" }));
         let _ = self.full_strength_brush();
-        Ok(kept)
+        let name = self.layers(document)?.into_iter().find(|l| l.0 == id).map(|l| l.1).unwrap_or_default();
+        Ok((id, name))
     }
 
     /// The brush at full opacity and flow in Normal mode, so a stroke on a mask marks it fully (a

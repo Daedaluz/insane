@@ -429,19 +429,24 @@ pub fn spawn_geometry(document: Option<String>, g: tiff::Geometry, sensitivity: 
     });
 }
 
-/// Starts a new, empty Dust mask layer to paint by hand (keeping the current one as a pass).
-pub fn spawn_new_mask(document: Option<String>, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
+/// An empty mask to paint by hand (see [`PhotoCraft::empty_mask`]): `target`'s mask emptied, or
+/// a new mask layer named `new_name` (empty: "Dust mask"). Ends with `Msg::RemaskDone`.
+pub fn spawn_empty_mask(document: String, target: Option<serde_json::Value>, new_name: String, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
+        let mut made = None;
         let r = (|| -> Result<String, String> {
             let mut pc = PhotoCraft::connect_or_launch()?;
-            let doc = scan_document(&mut pc, document).or_else(|_| pc.active_name())?;
-            let kept = pc.new_empty_mask_layer(&doc, MASK_LAYER)?;
-            Ok(format!(
-                "PhotoCraft: a new, empty Dust mask layer in \"{doc}\"{}. Paint white where to fill (its mask is targeted, white is the foreground colour), then press Remove dust",
-                if kept.is_empty() { String::new() } else { format!("; the previous one is kept, hidden, as \"{kept}\"") }
-            ))
+            let wanted = if new_name.trim().is_empty() { MASK_LAYER } else { new_name.trim() };
+            let (id, name) = pc.empty_mask(&document, target.as_ref(), wanted)?;
+            made = Some(id);
+            Ok(if target.is_some() {
+                format!("PhotoCraft: emptied the mask of \"{name}\" in \"{document}\" (Undo there brings it back). Paint white where to fill")
+            } else {
+                format!("PhotoCraft: a new, empty mask layer \"{name}\" in \"{document}\". Paint white where to fill (its mask is targeted, white is the foreground colour)")
+            })
         })();
-        let _ = tx.send(Msg::Log(r.unwrap_or_else(|e| format!("No new mask: {e}"))));
+        let _ = tx.send(Msg::Log(r.unwrap_or_else(|e| format!("No empty mask: {e}"))));
+        let _ = tx.send(Msg::RemaskDone(made));
         repaint();
     });
 }
@@ -452,14 +457,17 @@ pub fn spawn_new_mask(document: Option<String>, tx: Sender<Msg>, repaint: impl F
 /// lengths. Ends with `Msg::RemaskDone`.
 /// `target`: the layer whose mask to replace (in place), or None for a new mask layer.
 /// `within_selection`: only look inside PhotoCraft's selection, keeping the mask elsewhere.
-pub fn spawn_remask(document: String, target: Option<serde_json::Value>, within_selection: bool, sensitivity: f32, dpi: u32, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
+/// `new_name`: a new layer's name (empty: "Dust mask"; a taken one gets " 2", …).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_remask(document: String, target: Option<serde_json::Value>, new_name: String, within_selection: bool, sensitivity: f32, dpi: u32, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let mut made = None;
         let r = (|| -> Result<String, String> {
             let mut pc = PhotoCraft::connect_or_launch()?;
             let settings = dust::MaskSettings { sensitivity, ..dust::MaskSettings::for_dpi(dpi as f64) };
             let (source, params) = dust_source(&mut pc, &document, &settings)?;
-            let id = pc.rebuild_mask_in(&document, source, target.as_ref(), MASK_LAYER, &params, within_selection)?;
+            let wanted = if new_name.trim().is_empty() { MASK_LAYER } else { new_name.trim() };
+            let id = pc.rebuild_mask_in(&document, source, target.as_ref(), wanted, &params, within_selection)?;
             let name = pc.layers(&document)?.into_iter().find(|l| l.0 == id).map(|l| l.1).unwrap_or_default();
             made = Some(id);
             Ok(format!(

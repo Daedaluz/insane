@@ -154,7 +154,7 @@ fn main() -> Result<(), String> {
                 wait(&rx, "crop", |m| matches!(m, Msg::Log(_)));
             }
             // The Dust mask, new layer, sensitivity 90.
-            job::spawn_remask(doc.clone(), None, false, 90.0, dpi, tx.clone(), || {});
+            job::spawn_remask(doc.clone(), None, String::new(), false, 90.0, dpi, tx.clone(), || {});
             let s = wait(&rx, "mask", |m| matches!(m, Msg::RemaskDone(_)));
             let id = s.made.ok_or("no mask")?;
             let mut pc = PhotoCraft::connect_or_launch()?;
