@@ -22,7 +22,7 @@ removal with LaMa, all handed to PhotoCraft over its control channel.
   New scans take the picture out of the infrared and save a `Dust score` channel: each dip
   judged against its local noise, the picture's own lines and edges left out
   (`crates/core/src/detect.rs`); masks are made from it when a scan has it.
-- **Dust removal** — LaMa fills the combined masks (mask layers, channels, the selection) of the
+- **Dust removal** — LaMa (on the GPU through Vulkan, or PyTorch) fills the combined masks (mask layers, channels, the selection) of the
   visible image or one layer, onto a new layer or merged into a chosen layer.
 
 Large scans (7200 dpi) are turned, mirrored and cropped in their file rather than in PhotoCraft,
@@ -35,6 +35,7 @@ which does those on its main thread.
 | `crates/app` | `filmscan`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
 | `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
 | `crates/sane` | a small safe wrapper over libsane |
+| `crates/inpaint` | dust filling with LaMa on the GPU (Burn, Vulkan, f16): tiles, adaptive tile sizes |
 | `crates/photocraft` | PhotoCraft's control channel (craft-automation's client): documents, layers, masks, fills |
 | `plugins/dust-mask` | the Infrared Dust Mask plug-in for PhotoCraft (WebAssembly), also used natively |
 
@@ -44,8 +45,10 @@ which does those on its main thread.
   `sane-opticfilm8200i-git` package.
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
   Film Scan starts its own PhotoCraft (control port 7879) and reuses it while it runs.
-- For dust removal: `~/.local/opt/lama` with `lama_fill.py`, `big-lama.pt` and a Python venv with
-  PyTorch (ROCm or CPU), or `FILMSCAN_LAMA_DIR`.
+- For dust removal, LaMa: its weights for the GPU engine in `~/.local/share/filmscan/lama`
+  (made by `tools/lama/make-models.sh`; only the graphics driver with Vulkan is needed then), or
+  the Python fallback in `~/.local/opt/lama` (`lama_fill.py`, `big-lama.pt`, a venv with PyTorch).
+  See [tools/lama](tools/lama/README.md).
 - Film profiles (optional): `~/.local/share/color/icc/**/*.icc`, e.g. SilverFast's `SFprofT`.
 
 ## Build and run

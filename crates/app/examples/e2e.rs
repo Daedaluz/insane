@@ -1,6 +1,7 @@
 //! An end-to-end run of the app's own jobs, without the window, for testing:
 //!   e2e quick <exposure>                       quick scan; preview + exposure check
 //!   e2e open <scan.tif>                        open a saved scan; every preview it sends
+//!   e2e fill <in.tif> <mask sample> <out.tif>   LaMa on the GPU as Remove dust runs it
 //!   e2e scan <dpi> <exposure> <name>           scan, save, open, crop, mask (90), export before,
 //!                                              LaMa, export after
 //! Pictures and files go to $E2E_OUT (default: the current folder).
@@ -123,6 +124,17 @@ fn main() -> Result<(), String> {
                     _ => {}
                 }
             }
+        }
+        "fill" => {
+            let t = std::time::Instant::now();
+            let mut last = String::new();
+            let r = job::fill_on_gpu(std::path::Path::new(&a[2]), a[3].parse().unwrap(), std::path::Path::new(&a[4]), &mut |d, n, text| {
+                if n == 0 || d <= 1 || d == n {
+                    println!("[{:5.1}s] {d}/{n} {text}", t.elapsed().as_secs_f32());
+                }
+                last = text.to_string();
+            })?;
+            println!("{r} ({:.1} s in all)", t.elapsed().as_secs_f32());
         }
         "scan" => {
             let (dpi, e, name): (u32, u32, &str) = (a[2].parse().unwrap(), a[3].parse().unwrap(), &a[4]);

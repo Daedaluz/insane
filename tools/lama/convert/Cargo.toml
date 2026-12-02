@@ -1,0 +1,12 @@
+# ONNX → Burn: the model code for crates/inpaint and its weights. Run by ../make-models.sh.
+[package]
+name = "lama-convert"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+burn-onnx = "0.22"
+
+# Not part of Film Scan's workspace.
+[workspace]

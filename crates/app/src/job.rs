@@ -476,8 +476,13 @@ pub fn spawn_remask(document: String, target: Option<serde_json::Value>, within_
 
 /// Step 2: LaMa on the active PhotoCraft document's "Dust mask" layer mask, as it is now.
 fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
-    if !dust::lama_available() {
-        return Err(format!("LaMa is not installed in {}", dust::lama_dir().display()));
+    let gpu = filmscan_inpaint::available();
+    if !gpu && !dust::lama_available() {
+        return Err(format!(
+            "LaMa is not installed: no weights in {} (tools/lama/make-models.sh) and no {}",
+            filmscan_inpaint::model_dir().display(),
+            dust::lama_dir().join("lama_fill.py").display()
+        ));
     }
     send(Msg::Stage("Reading the document from PhotoCraft".into()));
     let mut pc = PhotoCraft::connect_or_launch()?;
@@ -491,28 +496,18 @@ fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&ex).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let filled = ex.join(format!("{stem}-dust-removed-{stamp}.tif"));
-    // The tool's steps and tiles: the bar goes 0.2 → 0.85 over the tiles, with the time left.
-    let mut first_tile: Option<(std::time::Instant, u32)> = None;
-    let report = dust::fill_from_channel_with(&export, k, &filled, |p| {
-        if p.total == 0 {
-            send(Msg::Stage(format!("LaMa: {}", p.text)));
-            return;
+    // Steps and tiles: the bar goes 0.2 → 0.85 over the tiles, with the time left.
+    let mut bar = TileProgress::default();
+    let mut on_progress = |done: u32, total: u32, text: &str| bar.update(done, total, text, send);
+    let mut report = if gpu { fill_on_gpu(&export, k, &filled, &mut on_progress) } else { Err(String::new()) };
+    if let Err(e) = &report {
+        if gpu && !e.is_empty() && dust::lama_available() {
+            send(Msg::Log(format!("LaMa on the GPU failed ({e}); using lama_fill.py")));
         }
-        let now = std::time::Instant::now();
-        let left = match first_tile {
-            Some((t0, d0)) if p.done > d0 => {
-                let per = now.duration_since(t0).as_secs_f32() / (p.done - d0) as f32;
-                let s = (per * (p.total - p.done) as f32).round() as u64;
-                if p.done < p.total { format!(", about {} left", if s >= 90 { format!("{} min", (s + 30) / 60) } else { format!("{s} s") }) } else { String::new() }
-            }
-            _ => {
-                first_tile = Some((now, p.done));
-                String::new()
-            }
-        };
-        send(Msg::Stage(format!("LaMa: {}{left}", p.text)));
-        send(Msg::Progress(0.2 + 0.65 * p.done as f32 / p.total as f32));
-    });
+        if !gpu || dust::lama_available() {
+            report = dust::fill_from_channel_with(&export, k, &filled, |p| on_progress(p.done, p.total, &p.text));
+        }
+    }
     let _ = std::fs::remove_file(&export);
     send(Msg::Log(report?));
     send(Msg::Progress(0.85));
@@ -532,6 +527,88 @@ fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     }
     send(Msg::Progress(1.0));
     Ok(PathBuf::from(name))
+}
+
+/// The Dust tab's stage line and bar while LaMa runs: steps as they come, tiles with the time left
+/// (from the tiles done so far, the first left out: it also compiles the GPU code).
+#[derive(Default)]
+struct TileProgress {
+    first: Option<(std::time::Instant, u32)>,
+}
+
+impl TileProgress {
+    fn update(&mut self, done: u32, total: u32, text: &str, send: &dyn Fn(Msg)) {
+        if total == 0 {
+            send(Msg::Stage(format!("LaMa: {text}")));
+            return;
+        }
+        let now = std::time::Instant::now();
+        let left = match self.first {
+            Some((t0, d0)) if done > d0 && done < total => {
+                let s = (now.duration_since(t0).as_secs_f32() / (done - d0) as f32 * (total - done) as f32).round() as u64;
+                format!(", about {} left", if s >= 90 { format!("{} min", (s + 30) / 60) } else { format!("{s} s") })
+            }
+            Some(_) => String::new(),
+            None => {
+                if done > 0 {
+                    self.first = Some((now, done));
+                }
+                String::new()
+            }
+        };
+        send(Msg::Stage(format!("LaMa: {text}{left}")));
+        send(Msg::Progress(0.2 + 0.65 * done as f32 / total as f32));
+    }
+}
+
+/// LaMa on the GPU (crates/inpaint) on the exported TIFF `input`, the mask its sample `mask`
+/// (hard at 50%, as lama_fill.py is run): writes `output`, a 16-bit RGB TIFF with the input's
+/// profile in which only the masked pixels differ. Returns the report line.
+pub fn fill_on_gpu(input: &std::path::Path, mask: usize, output: &std::path::Path, progress: &mut dyn FnMut(u32, u32, &str)) -> Result<String, String> {
+    progress(0, 0, "Reading the image");
+    let raw = tiff::read_raw16(input).map_err(|e| e.to_string())?;
+    let (w, h, s) = (raw.width, raw.height, raw.samples);
+    if mask >= s || s < 3 {
+        return Err(format!("the exported image has {s} samples, no mask at {mask}"));
+    }
+    let n = w * h;
+    let mut rgb8 = vec![0u8; n * 3];
+    let mut hole = vec![0u8; n];
+    for p in 0..n {
+        for c in 0..3 {
+            rgb8[p * 3 + c] = ((raw.data[p * s + c] as u32 * 255 + 32767) / 65535) as u8;
+        }
+        hole[p] = (raw.data[p * s + mask] >= 32768) as u8;
+    }
+    progress(0, 0, "Loading LaMa on the GPU");
+    let lama = filmscan_inpaint::Lama::load()?;
+    let (filled, report) = lama.fill(w, h, &rgb8, &hole, |p| match p {
+        filmscan_inpaint::Progress::Step(t) => progress(0, 0, &t),
+        filmscan_inpaint::Progress::Tiles { done: 0, total } => {
+            progress(0, total as u32, &format!("{total} tiles on the GPU (the first also compiles its code)"))
+        }
+        filmscan_inpaint::Progress::Tiles { done, total } => progress(done as u32, total as u32, &format!("Tile {done} of {total}")),
+    })?;
+    drop(lama);
+    progress(0, 0, "Writing the result");
+    let plane = |c: usize| Plane {
+        w,
+        h,
+        px: (0..n).map(|p| if hole[p] != 0 { filled[p * 3 + c] } else { raw.data[p * s + c] as f32 / 65535.0 }).collect(),
+    };
+    let (r, g, b) = (plane(0), plane(1), plane(2));
+    let img = tiff::Rgbi {
+        red: &r,
+        green: &g,
+        blue: &b,
+        extra: Vec::new(),
+        icc: raw.icc.as_deref(),
+        dpi: raw.dpi.unwrap_or(72.0),
+        description: raw.description.clone(),
+        meta: raw.meta.clone(),
+    };
+    tiff::write(output, &img).map_err(|e| e.to_string())?;
+    Ok(format!("{report}, {w}x{h}"))
 }
 
 /// A small 8-bit preview: auto levels per channel on the gamma-encoded colour.
