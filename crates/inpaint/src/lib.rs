@@ -1,6 +1,6 @@
-//! Dust filling with LaMa on the GPU: big-lama (batch norms folded, f16, without FFT ops; made by
-//! `tools/lama/make-models.sh`) as Burn code, run on Vulkan, so it needs only the graphics driver
-//! and the weights.
+//! Dust filling with LaMa on the GPU: big-lama written in Burn ([`net`]), its weights read from
+//! the TorchScript `big-lama.pt` ([`torchscript`], downloaded by [`download`]), run on Vulkan in
+//! half precision, so it needs only the graphics driver and that file.
 //!
 //! A large image is filled in tiles, as `lama_fill.py` does: a grid of [`BIG`]-px tiles, each a
 //! cell of `BIG - 2 * MARGIN` with [`MARGIN`] of picture around it (clipped to the image and
@@ -12,33 +12,26 @@
 //! filled in one pass from a crop with its own size of picture around it, scaled down to a tile
 //! when larger, with grain added back and a soft edge.
 
+pub mod download;
+pub mod net;
 pub mod objects;
-
-#[allow(clippy::all, unused, non_snake_case)]
-mod lama512 {
-    include!("model/lama512.rs");
-}
-#[allow(clippy::all, unused, non_snake_case)]
-mod lama1024 {
-    include!("model/lama1024.rs");
-}
+pub mod torchscript;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use burn::prelude::*;
 use burn::tensor::{DeviceKind, FloatDType, IntDType, TensorData, f16};
-use burn_store::{BurnpackStore, ModuleSnapshot};
 
 /// Context kept around a tile's cell, in pixels.
 pub const MARGIN: usize = 160;
-/// The two tile sizes (one compiled model each).
+/// The two tile sizes.
 pub const BIG: usize = 1024;
 pub const SMALL: usize = 512;
-/// A small tile's run time over a big one's (measured on a Radeon 890M: 0.415 s / 1.81 s).
-const SMALL_COST: f32 = 0.23;
+/// A small tile's run time over a big one's (measured on a Radeon 890M: 0.32 s / 1.48 s).
+const SMALL_COST: f32 = 0.22;
 
-/// Where the weights are: `$FILMSCAN_LAMA_MODELS`, else `~/.local/share/filmscan/lama`.
+/// Where the weights go: `$FILMSCAN_LAMA_MODELS`, else `~/.local/share/filmscan/lama`.
 pub fn model_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("FILMSCAN_LAMA_MODELS") {
         return d.into();
@@ -49,14 +42,14 @@ pub fn model_dir() -> PathBuf {
     data.join("filmscan/lama")
 }
 
-fn weights(dir: &Path, size: usize) -> PathBuf {
-    dir.join(format!("lama{size}.bpk"))
+/// The weights: big-lama's TorchScript file.
+pub fn model_path() -> PathBuf {
+    model_dir().join("big-lama.pt")
 }
 
 /// Whether the weights are installed.
 pub fn available() -> bool {
-    let d = model_dir();
-    weights(&d, SMALL).is_file() && weights(&d, BIG).is_file()
+    model_path().is_file()
 }
 
 /// How far a fill is.
@@ -68,17 +61,19 @@ pub enum Progress {
     Tiles { done: usize, total: usize },
 }
 
-/// The models, loaded on the GPU.
+/// The network, loaded on the GPU.
 pub struct Lama {
-    small: lama512::Model,
-    big: lama1024::Model,
+    net: net::Lama,
     device: Device,
 }
 
 impl Lama {
-    /// Loads both models from [`model_dir`] onto the default GPU through Vulkan, in f16.
+    /// Loads [`model_path`] onto the default GPU through Vulkan, in f16.
     pub fn load() -> Result<Self, String> {
-        let dir = model_dir();
+        Self::load_from(&model_path())
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self, String> {
         let mut device = Device::vulkan(DeviceKind::DefaultDevice);
         // Once per device and process: a second Lama finds it set already.
         if let Err(e) = device.configure((FloatDType::F16, IntDType::I32)) {
@@ -86,16 +81,15 @@ impl Lama {
                 return Err(format!("the GPU cannot run LaMa in half precision: {e}"));
             }
         }
-        let small = load_model(lama512::Model::new(&device), &weights(&dir, SMALL))?;
-        let big = load_model(lama1024::Model::new(&device), &weights(&dir, BIG))?;
-        Ok(Lama { small, big, device })
+        let weights = torchscript::read(path)?;
+        let net = net::Lama::load(&weights, &device)?;
+        Ok(Lama { net, device })
     }
 
-    /// Frees the models and hands the GPU memory they used back.
+    /// Frees the network and hands the GPU memory it used back.
     pub fn release(self) {
-        let Lama { small, big, device } = self;
-        drop(small);
-        drop(big);
+        let Lama { net, device } = self;
+        drop(net);
         let _ = device.sync();
         device.memory_cleanup();
     }
@@ -104,11 +98,10 @@ impl Lama {
     fn run(&self, size: usize, img: Vec<f32>, mask: Vec<f32>) -> Result<Vec<f32>, String> {
         let i: Tensor<4> = Tensor::from_data(TensorData::new(img, [1, 3, size, size]).convert::<f16>(), &self.device);
         let m: Tensor<4> = Tensor::from_data(TensorData::new(mask, [1, 1, size, size]).convert::<f16>(), &self.device);
-        let out = match size {
-            SMALL => self.small.forward(i, m),
-            BIG => self.big.forward(i, m),
-            _ => return Err(format!("no model for {size} px tiles")),
-        };
+        if size % 8 != 0 {
+            return Err(format!("a {size} px tile (LaMa needs multiples of 8)"));
+        }
+        let out = self.net.forward(i, m);
         out.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e| format!("{e:?}"))
     }
 
@@ -191,14 +184,6 @@ impl std::fmt::Display for Report {
             self.seconds
         )
     }
-}
-
-fn load_model<M: Module + ModuleSnapshot>(mut model: M, path: &Path) -> Result<M, String> {
-    let mut store = BurnpackStore::from_file(path);
-    model
-        .load_from(&mut store)
-        .map_err(|e| format!("cannot load LaMa's weights {}: {e} (made by tools/lama/make-models.sh with the same code?)", path.display()))?;
-    Ok(model)
 }
 
 /// A cell: rows y0..y1, columns x0..x1.

@@ -35,7 +35,7 @@ which does those on its main thread.
 | `crates/app` | `filmscan`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
 | `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
 | `crates/sane` | a small safe wrapper over libsane |
-| `crates/inpaint` | dust filling with LaMa on the GPU (Burn, Vulkan, f16): tiles, adaptive tile sizes |
+| `crates/inpaint` | dust and object filling with LaMa on the GPU: big-lama in Burn (Vulkan, f16), its TorchScript weights read and downloaded, tiles, objects |
 | `crates/photocraft` | PhotoCraft's control channel (craft-automation's client): documents, layers, masks, fills |
 | `plugins/dust-mask` | the Infrared Dust Mask plug-in for PhotoCraft (WebAssembly), also used natively |
 
@@ -45,9 +45,9 @@ which does those on its main thread.
   `sane-opticfilm8200i-git` package.
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
   Film Scan starts its own PhotoCraft (control port 7879) and reuses it while it runs.
-- For dust removal, LaMa: its weights for the GPU engine in `~/.local/share/filmscan/lama`
-  (made by `tools/lama/make-models.sh`; only the graphics driver with Vulkan is needed then), or
-  the Python fallback in `~/.local/opt/lama` (`lama_fill.py`, `big-lama.pt`, a venv with PyTorch).
+- For dust removal, LaMa: big-lama's weights (`big-lama.pt`, 206 MB, downloaded from the Dust tab
+  into `~/.local/share/filmscan/lama`); then only the graphics driver with Vulkan is needed. Or the
+  Python fallback in `~/.local/opt/lama` (`lama_fill.py`, `big-lama.pt`, a venv with PyTorch).
   See [tools/lama](tools/lama/README.md).
 - Film profiles (optional): `~/.local/share/color/icc/**/*.icc`, e.g. SilverFast's `SFprofT`.
 

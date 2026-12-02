@@ -5,20 +5,17 @@ There are two engines; Film Scan uses the first one it finds.
 
 ## On the GPU, in Film Scan itself (crates/inpaint)
 
-big-lama as Burn code, run on Vulkan in half precision: it needs only the graphics driver and the
-weights, `lama512.bpk` and `lama1024.bpk` (about 220 MB), in `~/.local/share/filmscan/lama`
-(or `$FILMSCAN_LAMA_MODELS`). Make them from the TorchScript `big-lama.pt` with a Python that has
-PyTorch (CUDA or ROCm) and the `onnx` package:
+big-lama written in Rust with Burn (`crates/inpaint/src/net.rs`), run on Vulkan in half
+precision: it needs only the graphics driver and big-lama's weights, the TorchScript
+`big-lama.pt` (206 MB, the file lama-cleaner and IOPaint use), in `~/.local/share/filmscan/lama`
+(or `$FILMSCAN_LAMA_MODELS`). The Dust tab downloads it from
+<https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt> and checks its
+SHA-256; an existing copy can also simply be put there.
 
-```bash
-tools/lama/make-models.sh ~/.local/opt/lama/big-lama.pt ~/.local/opt/lama/.venv/bin/python
-```
-
-`export.py` rebuilds the network without FFT ops (the Fourier units as matrix products with
-cos/sin tables), folds the batch norms into the convolutions (f16 would overflow otherwise) and
-exports one ONNX model per tile size; `convert/` turns those into the Rust code in
-`crates/inpaint/src/model/` and the weights. The code and the weights belong together, so the
-script makes both; `export.py check` compares the rebuilt network with `big-lama.pt`.
+Film Scan reads the file itself (`crates/inpaint/src/torchscript.rs`), folds the batch norms
+into the convolutions (f16 would overflow otherwise) and computes the Fourier units as matrix
+products with cos/sin tables, made per tile size. `cargo run --release -p filmscan-inpaint
+--example netcheck -- big-lama.pt DIR SIZE` compares a tile with PyTorch's output.
 
 ## In Python (lama_fill.py), the fallback
 

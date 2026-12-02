@@ -610,9 +610,16 @@ impl App {
     }
 
     /// Dust removal: the masks that make up the final mask, the image to fill, where it goes.
-    /// Which LaMa Remove dust will use, and whether it is ready.
-    fn lama_status(&self, ui: &mut Ui) {
+    /// Which LaMa Remove dust will use, and whether it is ready; the download when it is
+    /// missing.
+    fn lama_status(&mut self, ui: &mut Ui) {
         let weak = |t: String| egui::RichText::new(t).small();
+        if let Some(job::LamaState::Downloading(done, total)) = self.lama {
+            let mb = |b: u64| b as f32 / 1e6;
+            ui.label(weak(format!("LaMa: downloading, {:.0} of {:.0} MB", mb(done), mb(total))));
+            ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(320.0));
+            return;
+        }
         if filmscan_inpaint::available() {
             match &self.lama {
                 Some(job::LamaState::Preparing) => {
@@ -630,22 +637,36 @@ impl App {
                         if filmscan_core::dust::lama_available() { "; Remove dust uses Python instead" } else { "" }
                     )));
                 }
-                None => {
+                _ => {
                     ui.label(weak("LaMa: on the GPU (Vulkan)".into()));
                 }
             }
-        } else if filmscan_core::dust::lama_available() {
-            ui.label(weak(format!(
-                "LaMa: Python ({}); no GPU weights in {}",
-                filmscan_core::dust::lama_dir().join("lama_fill.py").display(),
-                filmscan_inpaint::model_dir().display()
-            )));
-        } else {
-            ui.label(weak(format!(
-                "LaMa is not installed: no weights in {} (made by tools/lama/make-models.sh)",
-                filmscan_inpaint::model_dir().display()
-            )));
+            return;
         }
+        if let Some(job::LamaState::Failed(e)) = &self.lama {
+            ui.label(weak(format!("LaMa: {e}")));
+        }
+        ui.horizontal(|ui| {
+            let size = filmscan_inpaint::download::SIZE as f32 / 1e6;
+            if ui
+                .button(format!("Download LaMa ({size:.0} MB)"))
+                .on_hover_text(format!(
+                    "big-lama's weights (Apache 2.0) from {}, into {}. Needed once; then dust removal runs on the GPU",
+                    filmscan_inpaint::download::URL,
+                    filmscan_inpaint::model_dir().display()
+                ))
+                .clicked()
+            {
+                self.lama = Some(job::LamaState::Downloading(0, filmscan_inpaint::download::SIZE));
+                let ctx = self.ctx.clone();
+                job::spawn_lama_download(self.side.0.clone(), move || ctx.request_repaint());
+            }
+            if filmscan_core::dust::lama_available() {
+                ui.label(weak("Until then: Python (lama_fill.py)".into()));
+            } else {
+                ui.label(weak("LaMa is not installed".into()));
+            }
+        });
     }
 
     fn dust_tab(&mut self, ui: &mut Ui) {

@@ -1,6 +1,7 @@
 //! An end-to-end run of the app's own jobs, without the window, for testing:
 //!   e2e quick <exposure>                       quick scan; preview + exposure check
 //!   e2e open <scan.tif>                        open a saved scan; every preview it sends
+//!   e2e download                               LaMa's weights from upstream (to $FILMSCAN_LAMA_MODELS)
 //!   e2e warmup                                 LaMa's GPU warm-up; GPU memory held after it
 //!   e2e fill <in.tif> <mask sample> <out.tif>   LaMa on the GPU as Remove dust runs it
 //!   e2e scan <dpi> <exposure> <name>           scan, save, open, crop, mask (90), export before,
@@ -125,6 +126,17 @@ fn main() -> Result<(), String> {
                     _ => {}
                 }
             }
+        }
+        "download" => {
+            let t = std::time::Instant::now();
+            let mut last = 0;
+            let p = filmscan_inpaint::download::download(&AtomicBool::new(false), |d, n| {
+                if d >= last + 50_000_000 || d == n {
+                    println!("[{:5.1}s] {d} of {n}", t.elapsed().as_secs_f32());
+                    last = d;
+                }
+            })?;
+            println!("downloaded and checked: {}", p.display());
         }
         "warmup" => {
             // This process's GPU memory (amdgpu's per-client counters), in MiB.

@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/sane", "crates/core", "crates/photocraft", "crates/inpaint", "crates/app", "plugins/dust-mask"]
 # Builds against a local PhotoCraft checkout; its own workspace.
-exclude = ["plugins/dust-mask/host-test", "tools/lama/convert"]
+exclude = ["plugins/dust-mask/host-test"]
 
 [workspace.package]
 version = "0.1.0"

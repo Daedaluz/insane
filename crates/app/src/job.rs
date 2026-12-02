@@ -72,9 +72,32 @@ pub enum Msg {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LamaState {
+    /// Downloading the weights: bytes so far, of.
+    Downloading(u64, u64),
     Preparing,
     Ready(f32),
     Failed(String),
+}
+
+/// Downloads LaMa's weights (see [`filmscan_inpaint::download`]), then readies it on the GPU.
+pub fn spawn_lama_download(tx: Sender<Msg>, repaint: impl Fn() + Send + Clone + 'static) {
+    std::thread::spawn(move || {
+        let cancel = AtomicBool::new(false);
+        let r = filmscan_inpaint::download::download(&cancel, |done, total| {
+            let _ = tx.send(Msg::Lama(LamaState::Downloading(done, total)));
+            repaint();
+        });
+        match r {
+            Ok(path) => {
+                let _ = tx.send(Msg::Log(format!("LaMa downloaded to {}", path.display())));
+                spawn_lama_warm_up(tx, repaint);
+            }
+            Err(e) => {
+                let _ = tx.send(Msg::Lama(LamaState::Failed(e)));
+                repaint();
+            }
+        }
+    });
 }
 
 /// Readies LaMa on the GPU in the background (see [`filmscan_inpaint::warm_up`]), when its
@@ -514,8 +537,8 @@ fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     let gpu = filmscan_inpaint::available();
     if !gpu && !dust::lama_available() {
         return Err(format!(
-            "LaMa is not installed: no weights in {} (tools/lama/make-models.sh) and no {}",
-            filmscan_inpaint::model_dir().display(),
+            "LaMa is not installed: download it on the Dust tab (it goes to {}), or install {}",
+            filmscan_inpaint::model_path().display(),
             dust::lama_dir().join("lama_fill.py").display()
         ));
     }
