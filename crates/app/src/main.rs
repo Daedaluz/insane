@@ -108,6 +108,8 @@ struct App {
     remask_busy: bool,
     /// Which layer's mask a rebuild replaces.
     remask_target: RemaskTarget,
+    /// The GPU LaMa's warm-up, once started.
+    lama: Option<job::LamaState>,
     /// The name for a new mask layer (empty: "Dust mask").
     mask_name: String,
     /// Rebuild only inside PhotoCraft's selection.
@@ -179,6 +181,7 @@ impl App {
             side: (side_tx, side_rx),
             remask_busy: false,
             remask_target: RemaskTarget::Auto,
+            lama: None,
             mask_name: String::new(),
             within_selection: false,
             show_infrared: false,
@@ -341,6 +344,7 @@ impl App {
                     self.caps_busy = false;
                 }
                 Msg::QuickDone => {}
+                Msg::Lama(state) => self.lama = Some(state),
                 Msg::Sources(src, key) => {
                     self.sources_busy = false;
                     self.sources_at = Some(std::time::Instant::now());
@@ -404,7 +408,7 @@ impl App {
                     self.last_dpi = Some(dpi);
                     self.sources_at = None;
                 }
-                Msg::RemaskDone(_) => {}
+                Msg::RemaskDone(_) | Msg::Lama(_) => {}
                 Msg::Preview { w, h, rgba, full_w, full_h, frame } => {
                     // Made with the current orientation (the buttons are off while a job runs).
                     self.full = Some((full_w, full_h));
@@ -606,8 +610,48 @@ impl App {
     }
 
     /// Dust removal: the masks that make up the final mask, the image to fill, where it goes.
+    /// Which LaMa Remove dust will use, and whether it is ready.
+    fn lama_status(&self, ui: &mut Ui) {
+        let weak = |t: String| egui::RichText::new(t).small();
+        if filmscan_inpaint::available() {
+            match &self.lama {
+                Some(job::LamaState::Preparing) => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(weak("LaMa: preparing the GPU (compiling its code once; the first time after an update takes about 20 s)".into()));
+                    });
+                }
+                Some(job::LamaState::Ready(s)) => {
+                    ui.label(weak(format!("LaMa: on the GPU (Vulkan), ready ({s:.1} s to prepare)")));
+                }
+                Some(job::LamaState::Failed(e)) => {
+                    ui.label(weak(format!(
+                        "LaMa: the GPU could not be prepared ({e}){}",
+                        if filmscan_core::dust::lama_available() { "; Remove dust uses Python instead" } else { "" }
+                    )));
+                }
+                None => {
+                    ui.label(weak("LaMa: on the GPU (Vulkan)".into()));
+                }
+            }
+        } else if filmscan_core::dust::lama_available() {
+            ui.label(weak(format!(
+                "LaMa: Python ({}); no GPU weights in {}",
+                filmscan_core::dust::lama_dir().join("lama_fill.py").display(),
+                filmscan_inpaint::model_dir().display()
+            )));
+        } else {
+            ui.label(weak(format!(
+                "LaMa is not installed: no weights in {} (made by tools/lama/make-models.sh)",
+                filmscan_inpaint::model_dir().display()
+            )));
+        }
+    }
+
     fn dust_tab(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
+        self.lama_status(ui);
+        ui.add_space(4.0);
         let Some(src) = self.sources.clone() else {
             ui.label(egui::RichText::new("Open a scan in PhotoCraft (Scan tab) to remove dust from it.").small().italics());
             return;
@@ -1182,6 +1226,10 @@ fn main() {
     }
     if let Err(e) = craft_ui::shell::app::run(spec, move |ctx| {
         let mut app = App::new(ctx);
+        {
+            let ctx = ctx.clone();
+            job::spawn_lama_warm_up(app.side.0.clone(), move || ctx.request_repaint());
+        }
         app.tab = tab;
         app.settings.open_in_photocraft = photocraft;
         if let Some(p) = open {

@@ -1,6 +1,7 @@
 //! An end-to-end run of the app's own jobs, without the window, for testing:
 //!   e2e quick <exposure>                       quick scan; preview + exposure check
 //!   e2e open <scan.tif>                        open a saved scan; every preview it sends
+//!   e2e warmup                                 LaMa's GPU warm-up; GPU memory held after it
 //!   e2e fill <in.tif> <mask sample> <out.tif>   LaMa on the GPU as Remove dust runs it
 //!   e2e scan <dpi> <exposure> <name>           scan, save, open, crop, mask (90), export before,
 //!                                              LaMa, export after
@@ -124,6 +125,27 @@ fn main() -> Result<(), String> {
                     _ => {}
                 }
             }
+        }
+        "warmup" => {
+            // This process's GPU memory (amdgpu's per-client counters), in MiB.
+            let gpu = || -> u64 {
+                let mut seen = std::collections::HashSet::new();
+                let mut kib = 0;
+                for e in std::fs::read_dir("/proc/self/fdinfo").into_iter().flatten().flatten() {
+                    let t = std::fs::read_to_string(e.path()).unwrap_or_default();
+                    let id = t.lines().find(|l| l.starts_with("drm-client-id")).map(String::from);
+                    if !t.contains("amdgpu") || id.is_none() || !seen.insert(id) {
+                        continue;
+                    }
+                    for l in t.lines().filter(|l| l.starts_with("drm-memory-vram") || l.starts_with("drm-memory-gtt")) {
+                        kib += l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                    }
+                }
+                kib / 1024
+            };
+            let before = gpu();
+            let s = filmscan_inpaint::warm_up()?;
+            println!("warm-up {s:.1} s; GPU memory held: {before} MiB before, {} MiB after", gpu());
         }
         "fill" => {
             let t = std::time::Instant::now();

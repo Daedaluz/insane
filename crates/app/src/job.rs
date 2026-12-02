@@ -60,12 +60,39 @@ pub enum Msg {
     Exposure { check: exposure::Check, at: u32, suggested: u32 },
     /// The scan was cropped in PhotoCraft.
     Cropped,
+    /// The GPU LaMa's warm-up: started, done (seconds) or failed.
+    Lama(LamaState),
     /// A dust-mask rebuild finished (successfully or not).
     RemaskDone(Option<serde_json::Value>),
     /// The scan is open in PhotoCraft under this name, at this resolution.
     Opened { name: String, dpi: u32 },
     Done(PathBuf),
     Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LamaState {
+    Preparing,
+    Ready(f32),
+    Failed(String),
+}
+
+/// Readies LaMa on the GPU in the background (see [`filmscan_inpaint::warm_up`]), when its
+/// weights are installed.
+pub fn spawn_lama_warm_up(tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
+    if !filmscan_inpaint::available() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Lama(LamaState::Preparing));
+        repaint();
+        let r = filmscan_inpaint::warm_up();
+        let _ = tx.send(Msg::Lama(match r {
+            Ok(s) => LamaState::Ready(s),
+            Err(e) => LamaState::Failed(e),
+        }));
+        repaint();
+    });
 }
 
 /// The name of the scan's own layer (instead of "Background").
@@ -597,7 +624,7 @@ pub fn fill_on_gpu(input: &std::path::Path, mask: usize, output: &std::path::Pat
         }
         filmscan_inpaint::Progress::Tiles { done, total } => progress(done as u32, total as u32, &format!("Tile {done} of {total}")),
     })?;
-    drop(lama);
+    lama.release();
     progress(0, 0, "Writing the result");
     let plane = |c: usize| Plane {
         w,

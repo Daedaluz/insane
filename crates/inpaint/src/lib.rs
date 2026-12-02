@@ -91,6 +91,15 @@ impl Lama {
         Ok(Lama { small, big, device })
     }
 
+    /// Frees the models and hands the GPU memory they used back.
+    pub fn release(self) {
+        let Lama { small, big, device } = self;
+        drop(small);
+        drop(big);
+        let _ = device.sync();
+        device.memory_cleanup();
+    }
+
     /// One tile: `img` 3 x size x size and `mask` size x size, 0..1 → 3 x size x size.
     fn run(&self, size: usize, img: Vec<f32>, mask: Vec<f32>) -> Result<Vec<f32>, String> {
         let i: Tensor<4> = Tensor::from_data(TensorData::new(img, [1, 3, size, size]).convert::<f16>(), &self.device);
@@ -144,6 +153,18 @@ pub struct Filled {
     /// w x h, 0..1.
     pub alpha: Vec<f32>,
     pub report: Report,
+}
+
+/// Loads the models and runs a blank tile of each size, so the GPU code is compiled (and cached
+/// on disk) before the first real fill, then frees it all. Returns the seconds it took.
+pub fn warm_up() -> Result<f32, String> {
+    let t = Instant::now();
+    let lama = Lama::load()?;
+    for size in [SMALL, BIG] {
+        lama.run(size, vec![0.5; 3 * size * size], vec![0.0; size * size])?;
+    }
+    lama.release();
+    Ok(t.elapsed().as_secs_f32())
 }
 
 /// What a fill did.
