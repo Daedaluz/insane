@@ -66,3 +66,34 @@ cargo test --release
 
 The toolchain (`rust-toolchain.toml`) and the craft-libs, egui and winit revisions are the ones
 PhotoCraft 0.23 builds with.
+
+## Installing on another computer
+
+Linux only for now (x86_64; SANE is loaded as `libsane.so.1`).
+
+1. **Rust**: install [rustup](https://rustup.rs). The first `cargo` run in the repo fetches the
+   pinned toolchain and the WebAssembly target itself; craft-libs, egui and winit come from
+   their public Git repositories.
+2. **Build**: clone this repo and run `./build.sh`. No other development packages are needed:
+   the program links only libc and loads the window system, Vulkan and SANE when it runs.
+   `target/release/insane` can also be copied as-is to another Linux with the same or a newer
+   glibc.
+3. **PhotoCraft 0.23**: set `PHOTOCRAFT_BIN`, put `photocraft` on `PATH`, or drop
+   `photocraft*.AppImage` into `~/.local/bin` (the last name in sort order is used). Without it,
+   start with `--no-photocraft`.
+4. **Scanning**: SANE, either
+   - the distribution's (`sane` on Arch, `libsane1` and `sane-utils` on Debian/Ubuntu): stock
+     genesys, without the 8200i fixes; or
+   - the built-in one, with the fixes: `tools/sane/build.sh` (clones the fork's branch). It
+     needs a C/C++ compiler, autoconf, autoconf-archive, automake, libtool, gettext (autopoint),
+     pkg-config and libusb-1.0 headers: on Arch `base-devel autoconf-archive libusb`, on
+     Debian/Ubuntu `build-essential autoconf autoconf-archive automake libtool gettext autopoint
+     pkg-config libusb-1.0-0-dev`.
+
+   Either way the scanner's USB permission comes from SANE's udev rules, which the built-in
+   SANE does not install: install the distribution's SANE package for them too, then replug
+   the scanner. `scanimage -L` (from that package) should list it.
+5. **Dust removal**: a Vulkan driver for the GPU (Mesa's RADV for AMD, or NVIDIA's driver);
+   `vulkaninfo --summary` should show the card. Download the weights from the Dust tab. The
+   first fills on a new machine are slower while the GPU kernels are tuned (then cached in
+   `~/.cache/cubecl`).
