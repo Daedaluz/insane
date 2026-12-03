@@ -1301,9 +1301,6 @@ fn main() {
             p => open = Some(PathBuf::from(p)),
         }
     }
-    for n in insane_photocraft::move_old_folders() {
-        eprintln!("insane: {n}");
-    }
     if let Err(e) = craft_ui::shell::app::run(spec, move |ctx| {
         if let Some(c) = insane_sane::Choice::from_env() {
             insane_sane::set_choice(c);

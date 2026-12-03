@@ -33,27 +33,6 @@ fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("insane")
 }
 
-/// Moves the folders the program used while it was called Film Scan (`filmscan` under the data,
-/// config and cache folders) to their `insane` names, leaving a link at each old name: the
-/// built-in SANE has its folder compiled in, and a running PhotoCraft may hold the old paths.
-/// Folders already moved, or with a new one in place, are left alone.
-pub fn move_old_folders() -> Vec<String> {
-    let base = |var: &str, dflt: &str| std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(dflt));
-    let mut notes = Vec::new();
-    for root in [base("XDG_DATA_HOME", ".local/share"), base("XDG_CONFIG_HOME", ".config"), base("XDG_CACHE_HOME", ".cache")] {
-        let (old, new) = (root.join("filmscan"), root.join("insane"));
-        let is_dir = std::fs::symlink_metadata(&old).map(|m| m.is_dir()).unwrap_or(false);
-        if !is_dir || new.exists() {
-            continue;
-        }
-        match std::fs::rename(&old, &new).and_then(|()| std::os::unix::fs::symlink("insane", &old)) {
-            Ok(()) => notes.push(format!("moved {} to {}", old.display(), new.display())),
-            Err(e) => notes.push(format!("could not move {}: {e}", old.display())),
-        }
-    }
-    notes
-}
-
 fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok()
 }
@@ -870,7 +849,7 @@ impl PhotoCraft {
             notes.push("dropped the selection (it limits the brush; Undo there brings it back)".into());
         }
         for c in self.alpha_channels(document)? {
-            if (c.starts_with("insane ") || c.starts_with("filmscan ")) && c.ends_with("(temporary)") {
+            if c.starts_with("insane ") && c.ends_with("(temporary)") {
                 // Left behind by an interrupted rebuild or export.
                 let _ = self.run("channel.delete", json!({ "channel": c }));
                 notes.push(format!("removed the leftover channel \"{c}\""));

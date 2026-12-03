@@ -96,9 +96,6 @@ fn dirs() -> PathBuf {
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
-    for n in insane_photocraft::move_old_folders() {
-        eprintln!("{n}");
-    }
     if let Some(c) = insane_sane::Choice::from_env() {
         insane_sane::set_choice(c);
     }
