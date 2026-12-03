@@ -96,6 +96,9 @@ fn dirs() -> PathBuf {
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
+    if let Some(c) = filmscan_sane::Choice::from_env() {
+        filmscan_sane::set_choice(c);
+    }
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     match a[1].as_str() {

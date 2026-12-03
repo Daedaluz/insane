@@ -1,6 +1,10 @@
-//! Lists scanners and the first genesys scanner's options.
+//! Lists scanners and the first genesys scanner's options ($FILMSCAN_SANE picks the library).
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(c) = filmscan_sane::Choice::from_env() {
+        filmscan_sane::set_choice(c);
+    }
     let sane = filmscan_sane::Sane::init()?;
+    println!("library: {:?}", filmscan_sane::in_use());
     let devs = sane.devices()?;
     for d in &devs {
         println!("{} | {} {} ({})", d.name, d.vendor, d.model, d.kind);

@@ -901,14 +901,57 @@ impl App {
     }
 
     /// Scan: the scanner, the scan settings, Quick scan and Scan; Open a saved scan.
+    /// Which SANE scans: the system's, the built-in one, or the system's when installed.
+    fn sane_picker(&mut self, ui: &mut Ui, busy: bool) {
+        use filmscan_sane::{Choice, Which};
+        let (sys, built) = (filmscan_sane::system_available(), filmscan_sane::builtin_available());
+        let label = |c: Choice| match c {
+            Choice::Auto => "Automatic",
+            Choice::System => "System",
+            Choice::Builtin => "Built-in",
+        };
+        let mut c = filmscan_sane::choice();
+        ui.horizontal(|ui| {
+            ui.label("SANE");
+            ui.add_enabled_ui(!busy, |ui| {
+                egui::ComboBox::from_id_salt("sane").selected_text(label(c)).width(120.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut c, Choice::Auto, label(Choice::Auto)).on_hover_text("The system's SANE when it is installed, else the built-in one");
+                    ui.add_enabled_ui(sys.is_ok(), |ui| {
+                        ui.selectable_value(&mut c, Choice::System, label(Choice::System))
+                            .on_hover_text(sys.as_ref().err().cloned().unwrap_or_else(|| "The SANE installed on this computer".into()));
+                    });
+                    ui.add_enabled_ui(built.is_ok(), |ui| {
+                        ui.selectable_value(&mut c, Choice::Builtin, label(Choice::Builtin)).on_hover_text(
+                            built.as_ref().err().cloned().unwrap_or_else(|| format!("Film Scan's own SANE with the OpticFilm 8200i fixes ({})", filmscan_sane::builtin_path().display())),
+                        );
+                    });
+                });
+            });
+            let now = match filmscan_sane::available() {
+                Ok(Which::System) => "using the system's".to_string(),
+                Ok(Which::Builtin) => "using the built-in one".to_string(),
+                Err(_) => "none available".to_string(),
+            };
+            ui.label(egui::RichText::new(now).small());
+        });
+        if c != filmscan_sane::choice() {
+            filmscan_sane::set_choice(c);
+            self.devices = None;
+            self.caps = None;
+            let ctx = self.ctx.clone();
+            job::spawn_devices(self.side.0.clone(), move || ctx.request_repaint());
+        }
+    }
+
     fn scan_tab(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
+        self.sane_picker(ui, busy);
         if let Err(e) = filmscan_sane::available() {
-            ui.label(egui::RichText::new("SANE is not installed, so scanning is off.").strong());
+            ui.label(egui::RichText::new("No SANE to scan with, so scanning is off.").strong());
             ui.label(
                 egui::RichText::new(format!(
-                    "Install SANE (the sane package; for the OpticFilm 8200i's exposure and cleaner infrared, a build with its fixes) \
-                     and start Film Scan again. Saved scans open as usual, and masks and dust removal work. ({e})"
+                    "Install SANE (the sane package), or build Film Scan's own with tools/sane/build.sh, and choose it above. \
+                     Saved scans open as usual, and masks and dust removal work. ({e})"
                 ))
                 .small(),
             );
@@ -1259,6 +1302,9 @@ fn main() {
         }
     }
     if let Err(e) = craft_ui::shell::app::run(spec, move |ctx| {
+        if let Some(c) = filmscan_sane::Choice::from_env() {
+            filmscan_sane::set_choice(c);
+        }
         let mut app = App::new(ctx);
         {
             let ctx = ctx.clone();

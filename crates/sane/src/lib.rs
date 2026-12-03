@@ -3,7 +3,9 @@
 //! `sane_init` per process, so [`Sane`] is a process-wide handle (create it once).
 //!
 //! libsane is opened at run time, not linked: without SANE installed the program still starts,
-//! and [`Sane::init`] says SANE is missing ([`Error::Missing`]).
+//! and [`Sane::init`] says SANE is missing ([`Error::Missing`]). It is either the system's or a
+//! built-in one (genesys only, built by `tools/sane/build.sh`), chosen with [`set_choice`] and
+//! switched between sessions.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
@@ -84,8 +86,11 @@ mod ffi {
 
     pub type Handle = *mut c_void;
 
-    /// libsane's entry points, looked up once in the library opened at run time.
-    struct Lib {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    /// libsane's entry points, looked up once in a library opened at run time.
+    pub struct Lib {
         init: unsafe extern "C" fn(*mut c_int, *const c_void) -> Status,
         exit: unsafe extern "C" fn(),
         get_devices: unsafe extern "C" fn(*mut *const *const Device, c_int) -> Status,
@@ -101,30 +106,53 @@ mod ffi {
         _lib: libloading::Library,
     }
 
-    /// The names libsane goes by.
+    /// The names the system's libsane goes by.
     const NAMES: &[&str] = &["libsane.so.1", "libsane.so", "libsane.1.dylib", "libsane.dylib"];
 
-    static LIB: std::sync::OnceLock<Result<Lib, String>> = std::sync::OnceLock::new();
+    static SYSTEM: OnceLock<Result<&'static Lib, String>> = OnceLock::new();
+    static BUILTIN: OnceLock<Result<&'static Lib, String>> = OnceLock::new();
 
-    /// Opens libsane (once); why not, if it cannot be.
-    pub fn load() -> Result<(), String> {
-        LIB.get_or_init(|| {
-            let mut why = Vec::new();
-            for &name in NAMES {
-                // SAFETY: loading libsane runs only its initialisers, which have no preconditions.
-                match unsafe { libloading::Library::new(name) } {
-                    Ok(lib) => return symbols(lib).map_err(|e| format!("{name}: {e}")),
-                    Err(e) => why.push(match std::error::Error::source(&e) {
-                        Some(detail) => format!("{e}: {detail}"),
-                        None => e.to_string(),
-                    }),
+    fn open(path: &std::ffi::OsStr) -> Result<&'static Lib, String> {
+        // SAFETY: loading libsane runs only its initialisers, which have no preconditions. Each
+        // library is opened privately (RTLD_LOCAL), so two of them do not mix their symbols.
+        match unsafe { libloading::Library::new(path) } {
+            Ok(lib) => symbols(lib).map(|l| &*Box::leak(Box::new(l))).map_err(|e| format!("{}: {e}", path.to_string_lossy())),
+            Err(e) => Err(match std::error::Error::source(&e) {
+                Some(detail) => format!("{e}: {detail}"),
+                None => e.to_string(),
+            }),
+        }
+    }
+
+    /// The system's libsane (opened once).
+    pub fn system() -> Result<&'static Lib, String> {
+        SYSTEM
+            .get_or_init(|| {
+                let mut first = None;
+                for &name in NAMES {
+                    match open(name.as_ref()) {
+                        Ok(l) => return Ok(l),
+                        Err(e) => {
+                            first.get_or_insert(e);
+                        }
+                    }
                 }
-            }
-            Err(why.into_iter().next().unwrap_or_else(|| "libsane not found".into()))
-        })
-        .as_ref()
-        .map(|_| ())
-        .map_err(Clone::clone)
+                Err(first.unwrap_or_else(|| "libsane not found".into()))
+            })
+            .clone()
+    }
+
+    /// The built-in libsane (opened once), at [`crate::builtin_path`].
+    pub fn builtin() -> Result<&'static Lib, String> {
+        BUILTIN
+            .get_or_init(|| {
+                let p = crate::builtin_path();
+                if !p.is_file() {
+                    return Err(format!("not built ({} is missing; tools/sane/build.sh makes it)", p.display()));
+                }
+                open(p.as_os_str())
+            })
+            .clone()
     }
 
     fn symbols(lib: libloading::Library) -> Result<Lib, libloading::Error> {
@@ -148,8 +176,14 @@ mod ffi {
         }
     }
 
+    /// The library the open sessions use (set by `Sane::init`).
+    pub static CURRENT: AtomicPtr<Lib> = AtomicPtr::new(std::ptr::null_mut());
+
     fn lib() -> &'static Lib {
-        LIB.get().and_then(|r| r.as_ref().ok()).expect("libsane is used before Sane::init loaded it")
+        let p = CURRENT.load(Ordering::Acquire);
+        assert!(!p.is_null(), "libsane is used before Sane::init loaded it");
+        // SAFETY: CURRENT only ever holds leaked, never-freed Libs.
+        unsafe { &*p }
     }
 
     pub unsafe fn sane_init(version: *mut c_int, auth: *const c_void) -> Status {
@@ -193,7 +227,7 @@ mod ffi {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// libsane could not be opened.
-    #[error("SANE is not installed ({0})")]
+    #[error("SANE is not available ({0})")]
     Missing(String),
     #[error("SANE: {what}: {status}")]
     Status { what: String, status: String },
@@ -223,19 +257,105 @@ fn text(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 
-/// Whether libsane can be opened (why not, if it cannot), without starting a session.
-pub fn available() -> std::result::Result<(), String> {
-    ffi::load()
+/// Which SANE to use: the system's, Film Scan's built-in one (see `tools/sane/build.sh`), or
+/// the system's when it is installed and else the built-in one. Takes effect at the next
+/// session ([`Sane::init`]); open sessions keep their library.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Choice {
+    #[default]
+    Auto,
+    System,
+    Builtin,
+}
+
+/// Which library a session uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    System,
+    Builtin,
+}
+
+static CHOICE: std::sync::Mutex<Choice> = std::sync::Mutex::new(Choice::Auto);
+/// The open sessions, and the library the last one used.
+static SESSIONS: std::sync::Mutex<(usize, Option<Which>)> = std::sync::Mutex::new((0, None));
+
+impl Choice {
+    /// From `$FILMSCAN_SANE` (auto, system or builtin), if set to one of those.
+    pub fn from_env() -> Option<Self> {
+        match std::env::var("FILMSCAN_SANE").ok()?.to_ascii_lowercase().as_str() {
+            "auto" => Some(Choice::Auto),
+            "system" => Some(Choice::System),
+            "builtin" | "built-in" => Some(Choice::Builtin),
+            _ => None,
+        }
+    }
+}
+
+pub fn set_choice(c: Choice) {
+    *CHOICE.lock().unwrap() = c;
+}
+
+pub fn choice() -> Choice {
+    *CHOICE.lock().unwrap()
+}
+
+/// The built-in libsane: `$FILMSCAN_SANE_DIR/lib/libsane.so.1`, by default under
+/// `~/.local/share/filmscan/sane`.
+pub fn builtin_path() -> std::path::PathBuf {
+    let dir = std::env::var_os("FILMSCAN_SANE_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+            .join("filmscan/sane")
+    });
+    dir.join("lib/libsane.so.1")
+}
+
+/// Whether each library can be opened, and why not.
+pub fn system_available() -> std::result::Result<(), String> {
+    ffi::system().map(|_| ())
+}
+
+pub fn builtin_available() -> std::result::Result<(), String> {
+    ffi::builtin().map(|_| ())
+}
+
+/// The library `c` resolves to now, or why there is none.
+fn resolve(c: Choice) -> std::result::Result<(Which, &'static ffi::Lib), String> {
+    match c {
+        Choice::System => ffi::system().map(|l| (Which::System, l)),
+        Choice::Builtin => ffi::builtin().map(|l| (Which::Builtin, l)).map_err(|e| format!("built-in SANE {e}")),
+        Choice::Auto => ffi::system()
+            .map(|l| (Which::System, l))
+            .or_else(|s| ffi::builtin().map(|l| (Which::Builtin, l)).map_err(|b| format!("{s}; built-in SANE {b}"))),
+    }
+}
+
+/// Whether SANE can be used with the current choice (why not, if it cannot), and which.
+pub fn available() -> std::result::Result<Which, String> {
+    resolve(choice()).map(|(w, _)| w)
+}
+
+/// The library the last session used, if any.
+pub fn in_use() -> Option<Which> {
+    SESSIONS.lock().unwrap().1
 }
 
 /// The process's SANE session.
 pub struct Sane(());
 
 impl Sane {
+    /// Opens a session with the chosen library; while sessions are open, new ones share theirs.
     pub fn init() -> Result<Self> {
-        ffi::load().map_err(Error::Missing)?;
+        let mut st = SESSIONS.lock().unwrap();
+        if st.0 == 0 {
+            let (which, lib) = resolve(choice()).map_err(Error::Missing)?;
+            ffi::CURRENT.store(lib as *const ffi::Lib as *mut ffi::Lib, Ordering::Release);
+            st.1 = Some(which);
+        }
         let mut version = 0;
         check(unsafe { ffi::sane_init(&mut version, ptr::null()) }, "init")?;
+        st.0 += 1;
         Ok(Sane(()))
     }
 
@@ -266,7 +386,9 @@ impl Sane {
 
 impl Drop for Sane {
     fn drop(&mut self) {
+        let mut st = SESSIONS.lock().unwrap();
         unsafe { ffi::sane_exit() }
+        st.0 -= 1;
     }
 }
 
