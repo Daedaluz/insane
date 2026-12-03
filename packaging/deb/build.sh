@@ -45,4 +45,5 @@ Description: film scanning with infrared dust removal (LaMa)
  in /usr/lib/insane/sane; libsane1 provides the udev rules for USB access.
 CONTROL
 mkdir -p /out/dist
-dpkg-deb --root-owner-group -Zxz --build "$stage" "/out/dist/insane_${version}_amd64.deb"
+# No "~" in the file name: GitHub releases turn it into ".".
+dpkg-deb --root-owner-group -Zxz --build "$stage" "/out/dist/insane_$(echo "$version" | tr "~" .)_amd64.deb"

@@ -109,8 +109,8 @@ The [releases](https://github.com/Daedaluz/insane/releases) have packages for Ar
 
 ```bash
 sudo pacman -U insane-0.1.0-1-x86_64.pkg.tar.zst          # Arch, CachyOS
-sudo apt install ./insane_0.1.0-1~deb13_amd64.deb          # Debian 13
-sudo apt install ./insane_0.1.0-1~ubuntu26.04_amd64.deb    # Ubuntu 26.04
+sudo apt install ./insane_0.1.0-1.deb13_amd64.deb          # Debian 13
+sudo apt install ./insane_0.1.0-1.ubuntu26.04_amd64.deb    # Ubuntu 26.04
 ```
 
 They install `insane`, a desktop entry, and the built-in SANE with the 8200i fixes in
