@@ -16,3 +16,6 @@ craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "af4e8
 egui = "0.37"
 serde_json = "1"
 eframe = { version = "0.37", default-features = false }
+
+[dev-dependencies]
+photocraft-dust-mask = { path = "../../plugins/dust-mask" }

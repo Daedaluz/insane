@@ -28,6 +28,34 @@ removal with LaMa, all handed to PhotoCraft over its control channel.
 Large scans (7200 dpi) are turned, mirrored and cropped in their file rather than in PhotoCraft,
 which does those on its main thread.
 
+## The layers, step by step
+
+A crop of a 1800 dpi slide, at full size (made with
+`cargo run --release -p insane --example layers -- SCAN.tif OUT X Y W H`).
+
+**Original**: the colour scan, dust and all.
+
+![The original scan](screenshots/layers/original.jpg)
+
+**Infrared**: film dyes are clear to infrared, so only dust, hairs and scratches block it. The
+picture that still shows through (the signs' letters) is taken out before the dust is judged.
+
+![The infrared pass](screenshots/layers/infrared.jpg)
+
+**Dust score**: the saved `Dust score` channel, each dark speck in the infrared judged against
+the noise around it (brighter = surer). The sensitivity picks the cut.
+
+![The dust score](screenshots/layers/score.png)
+
+**Automatic mask + original**: the mask built from the score at the default sensitivity (90),
+shown as the green mask layer over the scan.
+
+![The automatic mask over the original](screenshots/layers/mask.jpg)
+
+**Result**: the mask filled by LaMa on the GPU.
+
+![The result after dust removal](screenshots/layers/result.jpg)
+
 ## Layout
 
 | Crate / plug-in | |

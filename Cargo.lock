@@ -5256,6 +5256,7 @@ dependencies = [
  "insane-inpaint",
  "insane-photocraft",
  "insane-sane",
+ "photocraft-dust-mask",
  "serde_json",
 ]
 
