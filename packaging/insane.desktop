@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=inSANE (LaMa)
+GenericName=Film Scanner
+Comment=Scan slides with infrared, find the dust and remove it with LaMa
+Exec=insane %f
+Icon=scanner
+Terminal=false
+Categories=Graphics;Scanning;Photography;
+MimeType=image/tiff;
+Keywords=scan;film;slide;dust;infrared;OpticFilm;

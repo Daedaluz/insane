@@ -299,16 +299,24 @@ pub fn choice() -> Choice {
     *CHOICE.lock().unwrap()
 }
 
-/// The built-in libsane: `$INSANE_SANE_DIR/lib/libsane.so.1`, by default under
-/// `~/.local/share/insane/sane`.
+/// Where the packages install the built-in SANE (`tools/sane/build.sh` with this prefix).
+pub const PACKAGED_SANE_DIR: &str = "/usr/lib/insane/sane";
+
+/// The built-in libsane: `$INSANE_SANE_DIR/lib/libsane.so.1`; else the user's own build under
+/// `~/.local/share/insane/sane` when there is one; else the packaged one in
+/// [`PACKAGED_SANE_DIR`].
 pub fn builtin_path() -> std::path::PathBuf {
-    let dir = std::env::var_os("INSANE_SANE_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
-            .join("insane/sane")
-    });
-    dir.join("lib/libsane.so.1")
+    const LIB: &str = "lib/libsane.so.1";
+    if let Some(d) = std::env::var_os("INSANE_SANE_DIR") {
+        return std::path::PathBuf::from(d).join(LIB);
+    }
+    let own = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+        .join("insane/sane")
+        .join(LIB);
+    let packaged = std::path::Path::new(PACKAGED_SANE_DIR).join(LIB);
+    if !own.exists() && packaged.exists() { packaged } else { own }
 }
 
 /// Whether each library can be opened, and why not.

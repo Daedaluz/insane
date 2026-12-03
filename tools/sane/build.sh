@@ -3,6 +3,7 @@
 # 8200i's), from a sane-backends branch with the 8200i fixes, installed into
 # ~/.local/share/insane/sane (or $INSANE_SANE_DIR). Its backend and config folders are
 # compiled in, so inSANE can switch between it and the system's SANE while running.
+# The packages build it with INSANE_SANE_DIR=/usr/lib/insane/sane and DESTDIR set.
 #   tools/sane/build.sh [SOURCE [BRANCH]]
 # SOURCE: a sane-backends git URL or local clone (default: the fork with the fixes).
 # Needs: a C/C++ compiler, autoconf, autoconf-archive, automake, libtool, gettext (autopoint),
@@ -26,7 +27,8 @@ BACKENDS=genesys ./configure --quiet \
 make -s -j"$(nproc)" -C lib
 make -s -j"$(nproc)" -C sanei
 make -s -j"$(nproc)" -C backend
-make -s -C backend install
-mkdir -p "$prefix/etc/sane.d"
-printf 'genesys\n' > "$prefix/etc/sane.d/dll.conf"
-echo "built-in SANE ($branch): $prefix/lib/libsane.so.1"
+# DESTDIR stages the install for a package (the folders compiled in stay $prefix).
+make -s -C backend install DESTDIR="${DESTDIR:-}"
+mkdir -p "${DESTDIR:-}$prefix/etc/sane.d"
+printf 'genesys\n' > "${DESTDIR:-}$prefix/etc/sane.d/dll.conf"
+echo "built-in SANE ($branch): ${DESTDIR:-}$prefix/lib/libsane.so.1"

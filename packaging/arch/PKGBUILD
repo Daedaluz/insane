@@ -1,0 +1,28 @@
+# inSANE for Arch and CachyOS, built from this source tree:
+#   cd packaging/arch && makepkg -cf
+pkgname=insane
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Film scanning beside PhotoCraft for the Plustek OpticFilm 8200i: infrared dust masks and LaMa dust removal"
+arch=(x86_64)
+url="https://github.com/Daedaluz/insane"
+license=('MIT OR Apache-2.0')
+depends=(glibc gcc-libs libglvnd libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi wayland
+         vulkan-icd-loader libusb systemd-libs libxml2 libtiff libjpeg-turbo)
+makedepends=(rustup git autoconf autoconf-archive automake libtool gettext pkgconf)
+optdepends=('sane: udev rules that give USB access to the scanner, and the system SANE'
+            'vulkan-driver: dust removal on the GPU'
+            'xdg-desktop-portal: file dialogs')
+options=(!lto !debug)
+
+build() {
+    # A package for any x86_64, not this machine's CPU.
+    export CFLAGS="-O2 -pipe -fno-plt" CXXFLAGS="-O2 -pipe -fno-plt"
+    export RUSTFLAGS="--remap-path-prefix=$srcdir=/build --remap-path-prefix=$HOME=/home"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    "$startdir/../stage.sh" "$srcdir/stage"
+}
+
+package() {
+    cp -a "$srcdir/stage/." "$pkgdir/"
+}

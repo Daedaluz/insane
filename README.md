@@ -82,7 +82,11 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
   inSANE starts its own PhotoCraft (control port 7879) and reuses it while it runs.
 - For dust removal, LaMa: big-lama's weights (`big-lama.pt`, 206 MB, downloaded from the Dust tab
-  into `~/.local/share/insane/lama`); then only the graphics driver with Vulkan is needed. Or the
+  into `~/.local/share/insane/lama`); then only the graphics driver with Vulkan is needed. The
+  weights are the TorchScript `big-lama.pt` that lama-cleaner and IOPaint use, downloaded from
+  <https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt> and checked
+  against their SHA-256 (`344c77bb…9ea9`, in `crates/inpaint/src/download.rs`). LaMa and its
+  weights are Apache 2.0: [advimman/lama](https://github.com/advimman/lama). Or the
   Python fallback in `~/.local/opt/lama` (`lama_fill.py`, `big-lama.pt`, a venv with PyTorch).
   See [tools/lama](tools/lama/README.md).
 - Film profiles (optional): `~/.local/share/color/icc/**/*.icc`, e.g. SilverFast's `SFprofT`.
@@ -98,9 +102,26 @@ cargo test --release
 The toolchain (`rust-toolchain.toml`) and the craft-libs, egui and winit revisions are the ones
 PhotoCraft 0.23 builds with.
 
+## Packages
+
+The [releases](https://github.com/Daedaluz/insane/releases) have packages for Arch/CachyOS
+(`.pkg.tar.zst`), Debian 13 trixie and Ubuntu 26.04 resolute (`.deb`):
+
+```bash
+sudo pacman -U insane-0.1.0-1-x86_64.pkg.tar.zst          # Arch, CachyOS
+sudo apt install ./insane_0.1.0-1~deb13_amd64.deb          # Debian 13
+sudo apt install ./insane_0.1.0-1~ubuntu26.04_amd64.deb    # Ubuntu 26.04
+```
+
+They install `insane`, a desktop entry, and the built-in SANE with the 8200i fixes in
+`/usr/lib/insane/sane` (used unless you build your own into `~/.local/share/insane/sane`).
+The distribution's SANE package (`sane`, `libsane1`) is still wanted for the udev rules that let
+you open the scanner; PhotoCraft is installed separately. `packaging/build-packages.sh` builds
+all three into `dist/` (the `.deb`s in podman containers, so each links its own glibc).
+
 ## Installing on another computer
 
-Linux only for now (x86_64; SANE is loaded as `libsane.so.1`).
+Linux only for now (x86_64; SANE is loaded as `libsane.so.1`). From source:
 
 1. **Rust**: install [rustup](https://rustup.rs). The first `cargo` run in the repo fetches the
    pinned toolchain and the WebAssembly target itself; craft-libs, egui and winit come from
