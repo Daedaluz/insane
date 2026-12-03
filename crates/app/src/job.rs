@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-use filmscan_core::{dust, exposure, frame, ops::Orientation, ops::Plane, pipeline, tiff};
-use filmscan_photocraft::{PhotoCraft, exchange_dir};
-use filmscan_sane::{Sane, Value};
+use insane_core::{dust, exposure, frame, ops::Orientation, ops::Plane, pipeline, tiff};
+use insane_photocraft::{PhotoCraft, exchange_dir};
+use insane_sane::{Sane, Value};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -79,11 +79,11 @@ pub enum LamaState {
     Failed(String),
 }
 
-/// Downloads LaMa's weights (see [`filmscan_inpaint::download`]), then readies it on the GPU.
+/// Downloads LaMa's weights (see [`insane_inpaint::download`]), then readies it on the GPU.
 pub fn spawn_lama_download(tx: Sender<Msg>, repaint: impl Fn() + Send + Clone + 'static) {
     std::thread::spawn(move || {
         let cancel = AtomicBool::new(false);
-        let r = filmscan_inpaint::download::download(&cancel, |done, total| {
+        let r = insane_inpaint::download::download(&cancel, |done, total| {
             let _ = tx.send(Msg::Lama(LamaState::Downloading(done, total)));
             repaint();
         });
@@ -100,16 +100,16 @@ pub fn spawn_lama_download(tx: Sender<Msg>, repaint: impl Fn() + Send + Clone + 
     });
 }
 
-/// Readies LaMa on the GPU in the background (see [`filmscan_inpaint::warm_up`]), when its
+/// Readies LaMa on the GPU in the background (see [`insane_inpaint::warm_up`]), when its
 /// weights are installed.
 pub fn spawn_lama_warm_up(tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
-    if !filmscan_inpaint::available() {
+    if !insane_inpaint::available() {
         return;
     }
     std::thread::spawn(move || {
         let _ = tx.send(Msg::Lama(LamaState::Preparing));
         repaint();
-        let r = filmscan_inpaint::warm_up();
+        let r = insane_inpaint::warm_up();
         let _ = tx.send(Msg::Lama(match r {
             Ok(s) => LamaState::Ready(s),
             Err(e) => LamaState::Failed(e),
@@ -126,7 +126,7 @@ pub const MASK_LAYER: &str = "Dust mask";
 pub const DUST_LAYER: &str = "Dust removed (LaMa)";
 
 /// The channel with the dust found against the local noise (new scans; see
-/// `filmscan_core::detect`). Masks are made from it when a document has it, else from the
+/// `insane_core::detect`). Masks are made from it when a document has it, else from the
 /// infrared.
 pub const DUST_SCORE: &str = "Dust score";
 
@@ -152,7 +152,7 @@ pub fn spawn(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repaint: imp
     });
 }
 
-pub use filmscan_photocraft::{Base, FillSources, MaskSource};
+pub use insane_photocraft::{Base, FillSources, MaskSource};
 
 /// What a Remove dust run fills: `base` of `document` inside `masks` (combined), and where the
 /// result goes: a new layer (`into: None`) or merged into a layer.
@@ -205,16 +205,16 @@ fn open_scan(path: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result
     };
     // The file is already turned as it should be: made at the current setting.
     send(Msg::Preview { w: pw, h: ph, rgba, full_w: r.w, full_h: r.h, frame: found });
-    // Film Scan's own scans say their exposure ("…, exposure 400%, …").
+    // inSANE's own scans say their exposure ("…, exposure 400%, …").
     let at = raw.description.as_deref().and_then(|d| d.split("exposure ").nth(1)).and_then(|t| t.split('%').next()).and_then(|n| n.trim().parse::<u32>().ok());
     if let Some(at) = at {
         report_exposure([&r, &g, &b], found.as_ref(), at, (100, 400), send);
     }
     if ir.is_some() && !raw.extra_names.iter().any(|n| n == DUST_SCORE) {
         send(Msg::Log(if raw.description.as_deref().is_some_and(|d| d.contains("picture taken out of the infrared")) {
-            "This scan has no dust score (made before Film Scan judged dust against the noise): masks come from the infrared".into()
+            "This scan has no dust score (made before inSANE judged dust against the noise): masks come from the infrared".into()
         } else {
-            "This scan's infrared still shows the picture (made before Film Scan took it out): dark parts may be taken for dust; a sensitivity around 70 suits it".into()
+            "This scan's infrared still shows the picture (made before inSANE took it out): dark parts may be taken for dust; a sensitivity around 70 suits it".into()
         }));
     }
     let dpi = raw.dpi.filter(|d| *d > 50.0).map(|d| d.round() as u32).unwrap_or(s.dpi);
@@ -264,7 +264,7 @@ fn preview_from_photocraft(pc: &mut PhotoCraft, document: &str) -> Result<Option
         return Ok(None);
     }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let (file, _) = pc.preview_tiff(document, 1600, MASK_LAYER, &format!("filmscan-preview-{stamp}.tif"))?;
+    let (file, _) = pc.preview_tiff(document, 1600, MASK_LAYER, &format!("insane-preview-{stamp}.tif"))?;
     let channels = pc.alpha_channels(document)?;
     let raw = tiff::read_raw16(&file).map_err(|e| e.to_string());
     let _ = std::fs::remove_file(&file);
@@ -369,7 +369,7 @@ pub fn spawn_show_infrared(document: String, under: Option<serde_json::Value>, o
         let r = (|| -> Result<String, String> {
             let mut pc = PhotoCraft::connect_or_launch()?;
             let doc = document;
-            pc.show_channel_layer_under(&doc, "Infrared", filmscan_photocraft::INFRARED_VIEW, under.as_ref(), on)?;
+            pc.show_channel_layer_under(&doc, "Infrared", insane_photocraft::INFRARED_VIEW, under.as_ref(), on)?;
             Ok(if on {
                 format!("PhotoCraft: showing the infrared under the Dust mask in \"{doc}\" (view only)")
             } else {
@@ -383,14 +383,14 @@ pub fn spawn_show_infrared(document: String, under: Option<serde_json::Value>, o
 
 /// Makes the scan's mask layer ready to paint in PhotoCraft (see
 /// [`PhotoCraft::ready_to_paint`]), with `reference` under it.
-pub fn spawn_ready_to_paint(document: String, mask: Option<serde_json::Value>, reference: filmscan_photocraft::Reference, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
+pub fn spawn_ready_to_paint(document: String, mask: Option<serde_json::Value>, reference: insane_photocraft::Reference, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let r = (|| -> Result<String, String> {
             let mut pc = PhotoCraft::connect_or_launch()?;
             let notes = pc.ready_to_paint(&document, mask.as_ref(), reference, SCAN_LAYER, "Dust removed")?;
             let under = match reference {
-                filmscan_photocraft::Reference::Scan => "the scan",
-                filmscan_photocraft::Reference::Infrared => "the infrared",
+                insane_photocraft::Reference::Scan => "the scan",
+                insane_photocraft::Reference::Infrared => "the infrared",
             };
             let mut t = format!("PhotoCraft: \"{document}\" is ready to paint the dust mask over {under} (white = dust, black = keep)");
             for n in notes {
@@ -410,8 +410,8 @@ pub fn spawn_ready_to_paint(document: String, mask: Option<serde_json::Value>, r
 const LARGE_PIXELS: u64 = 25_000_000;
 
 /// Layers a file-based change can stand in for: they are made again after reopening.
-fn rebuildable(l: &filmscan_photocraft::LayerInfo) -> bool {
-    l.is_mask_layer() || l.name == SCAN_LAYER || l.name == "Background" || l.name == filmscan_photocraft::INFRARED_VIEW
+fn rebuildable(l: &insane_photocraft::LayerInfo) -> bool {
+    l.is_mask_layer() || l.name == SCAN_LAYER || l.name == "Background" || l.name == insane_photocraft::INFRARED_VIEW
 }
 
 /// Turns, mirrors or crops the scan open in PhotoCraft (every layer and channel). Large scans
@@ -534,11 +534,11 @@ pub fn spawn_remask(document: String, target: Option<serde_json::Value>, new_nam
 
 /// Step 2: LaMa on the active PhotoCraft document's "Dust mask" layer mask, as it is now.
 fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
-    let gpu = filmscan_inpaint::available();
+    let gpu = insane_inpaint::available();
     if !gpu && !dust::lama_available() {
         return Err(format!(
             "LaMa is not installed: download it on the Dust tab (it goes to {}), or install {}",
-            filmscan_inpaint::model_path().display(),
+            insane_inpaint::model_path().display(),
             dust::lama_dir().join("lama_fill.py").display()
         ));
     }
@@ -546,7 +546,7 @@ fn remove_dust(fill: &Fill, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
     let mut pc = PhotoCraft::connect_or_launch()?;
     let name = fill.document.clone();
     let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(name.clone());
-    let file = format!("{stem}-filmscan-export.tif");
+    let file = format!("{stem}-insane-export.tif");
     let (export, k) = pc.export_for_fill_masks(&name, &fill.base, &fill.masks, MASK_LAYER, &file)?;
     send(Msg::Progress(0.2));
     send(Msg::Stage("Removing dust with LaMa".into()));
@@ -639,13 +639,13 @@ pub fn fill_on_gpu(input: &std::path::Path, mask: usize, output: &std::path::Pat
         hole[p] = (raw.data[p * s + mask] >= 32768) as u8;
     }
     progress(0, 0, "Loading LaMa on the GPU");
-    let lama = filmscan_inpaint::Lama::load()?;
+    let lama = insane_inpaint::Lama::load()?;
     let filled = lama.fill(w, h, &rgb8, &hole, |p| match p {
-        filmscan_inpaint::Progress::Step(t) => progress(0, 0, &t),
-        filmscan_inpaint::Progress::Tiles { done: 0, total } => {
+        insane_inpaint::Progress::Step(t) => progress(0, 0, &t),
+        insane_inpaint::Progress::Tiles { done: 0, total } => {
             progress(0, total as u32, &format!("{total} tiles and objects on the GPU (the first also compiles its code)"))
         }
-        filmscan_inpaint::Progress::Tiles { done, total } => progress(done as u32, total as u32, &format!("Tile {done} of {total}")),
+        insane_inpaint::Progress::Tiles { done, total } => progress(done as u32, total as u32, &format!("Tile {done} of {total}")),
     })?;
     lama.release();
     progress(0, 0, "Writing the result");
@@ -765,8 +765,8 @@ pub fn spawn_caps(device: Option<String>, tx: Sender<Msg>, repaint: impl Fn() + 
     });
 }
 
-fn read_caps(name: &str, dev: &filmscan_sane::Device) -> Caps {
-    use filmscan_sane::Constraint;
+fn read_caps(name: &str, dev: &insane_sane::Device) -> Caps {
+    use insane_sane::Constraint;
     let mut c = Caps { device: name.to_string(), ..Default::default() };
     let strings = |o: &str| match dev.option(o).map(|o| o.constraint) {
         Ok(Constraint::Strings(v)) => v,
@@ -870,8 +870,8 @@ pub fn spawn_quick(s: Settings, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repain
             let sane = Sane::init().map_err(|e| e.to_string())?;
             let dev = sane.open(&pick_device(&sane, &s.device)?).map_err(|e| e.to_string())?;
             let lowest = match dev.option("resolution").map(|o| o.constraint) {
-                Ok(filmscan_sane::Constraint::List(l)) => l.into_iter().fold(f64::MAX, f64::min),
-                Ok(filmscan_sane::Constraint::Range(lo, _, _)) => lo,
+                Ok(insane_sane::Constraint::List(l)) => l.into_iter().fold(f64::MAX, f64::min),
+                Ok(insane_sane::Constraint::Range(lo, _, _)) => lo,
                 _ => 900.0,
             };
             let set = |k: &str, v: Value| dev.set(k, v).map_err(|e| e.to_string());

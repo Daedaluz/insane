@@ -1,7 +1,7 @@
 //! usage: xtcmp <scan.tif> <dpi> <out.ppm> [sensitivity…]: dust masks without and with the
 //! picture taken out of the infrared: coverage, and a picture (top: before, bottom: after) at
 //! the first sensitivity, the mask in green over the red, 2× smaller.
-use filmscan_core::{align, crosstalk, dust, frame, ops::Plane, tiff};
+use insane_core::{align, crosstalk, dust, frame, ops::Plane, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

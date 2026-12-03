@@ -1,5 +1,5 @@
 //! usage: irlook <scan.tif> <out.ppm>: the infrared, small, with its histogram's percentiles.
-use filmscan_core::{align, tiff};
+use insane_core::{align, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();
@@ -12,5 +12,5 @@ fn main() {
     let mut out = format!("P5\n{} {}\n255\n", ir.w, ir.h).into_bytes();
     out.extend(ir.px.iter().map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8));
     std::fs::write(&a[2], out).unwrap();
-    println!("frame: {:?}", filmscan_core::frame::detect(&r.plane(k)));
+    println!("frame: {:?}", insane_core::frame::detect(&r.plane(k)));
 }

@@ -1,7 +1,7 @@
 //! usage: brushget [fix]: PhotoCraft's current brush settings, raw; with `fix`, first sets the
 //! brush to full strength as Ready to paint does.
 fn main() -> Result<(), String> {
-    let mut pc = filmscan_photocraft::PhotoCraft::connect_or_launch()?;
+    let mut pc = insane_photocraft::PhotoCraft::connect_or_launch()?;
     if std::env::args().nth(1).as_deref() == Some("fix") {
         println!("{:?}", pc.full_strength_brush());
     }

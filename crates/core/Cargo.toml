@@ -1,5 +1,5 @@
 [package]
-name = "filmscan-core"
+name = "insane-core"
 description = "Film scan pipeline: pass alignment, RGBI TIFF with ICC, dust mask"
 version.workspace = true
 edition.workspace = true

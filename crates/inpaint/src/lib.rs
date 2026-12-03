@@ -31,15 +31,15 @@ pub const SMALL: usize = 512;
 /// A small tile's run time over a big one's (measured on a Radeon 890M: 0.32 s / 1.48 s).
 const SMALL_COST: f32 = 0.22;
 
-/// Where the weights go: `$FILMSCAN_LAMA_MODELS`, else `~/.local/share/filmscan/lama`.
+/// Where the weights go: `$INSANE_LAMA_MODELS`, else `~/.local/share/insane/lama`.
 pub fn model_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("FILMSCAN_LAMA_MODELS") {
+    if let Some(d) = std::env::var_os("INSANE_LAMA_MODELS") {
         return d.into();
     }
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-    data.join("filmscan/lama")
+    data.join("insane/lama")
 }
 
 /// The weights: big-lama's TorchScript file.
@@ -114,8 +114,8 @@ impl Lama {
         assert_eq!(hole.len(), w * h);
         let t = Instant::now();
         let mut out = Filled { rgb: rgb8.iter().map(|&v| v as f32 / 255.0).collect(), alpha: vec![0.0; w * h], report: Report::default() };
-        // FILMSCAN_NO_OBJECTS=1: everything as dust, in tiles (for comparing).
-        let (objs, in_object) = if std::env::var_os("FILMSCAN_NO_OBJECTS").is_some() { (Vec::new(), vec![false; w * h]) } else { objects::split(w, h, hole) };
+        // INSANE_NO_OBJECTS=1: everything as dust, in tiles (for comparing).
+        let (objs, in_object) = if std::env::var_os("INSANE_NO_OBJECTS").is_some() { (Vec::new(), vec![false; w * h]) } else { objects::split(w, h, hole) };
         let dust: Vec<u8> = hole.iter().zip(&in_object).map(|(&v, &o)| (v != 0 && !o) as u8).collect();
         let jobs = plan(w, h, &dust);
         let total = jobs.len() + objs.len();
@@ -309,8 +309,8 @@ fn fill_object(lama: &Lama, w: usize, h: usize, rgb8: &[u8], in_object: &[bool],
     // Grain: where the fill was scaled up it lacks the film's finest structure (what a blur at
     // the scale lost removes). Synthesized, not copied (copies carry bits of signs and edges):
     // noise with that same high-pass, as strong as the grain in the flattest parts around the
-    // object. FILMSCAN_NO_GRAIN=1 leaves it out (for comparing).
-    let grain: Option<Vec<Vec<f32>>> = (k < 1.0 && std::env::var_os("FILMSCAN_NO_GRAIN").is_none()).then(|| {
+    // object. INSANE_NO_GRAIN=1 leaves it out (for comparing).
+    let grain: Option<Vec<Vec<f32>>> = (k < 1.0 && std::env::var_os("INSANE_NO_GRAIN").is_none()).then(|| {
         let r = (1.0 / k).ceil() as usize;
         let hp: Vec<Vec<f32>> = planes.iter().map(|p| p.iter().zip(objects::blur(p, cw, ch, r)).map(|(a, b)| a - b).collect()).collect();
         let strength = objects::grain_strength(&hp, &mask, cw, ch);

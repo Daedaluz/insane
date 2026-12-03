@@ -257,7 +257,7 @@ fn text(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 
-/// Which SANE to use: the system's, Film Scan's built-in one (see `tools/sane/build.sh`), or
+/// Which SANE to use: the system's, inSANE's built-in one (see `tools/sane/build.sh`), or
 /// the system's when it is installed and else the built-in one. Takes effect at the next
 /// session ([`Sane::init`]); open sessions keep their library.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -280,9 +280,9 @@ static CHOICE: std::sync::Mutex<Choice> = std::sync::Mutex::new(Choice::Auto);
 static SESSIONS: std::sync::Mutex<(usize, Option<Which>)> = std::sync::Mutex::new((0, None));
 
 impl Choice {
-    /// From `$FILMSCAN_SANE` (auto, system or builtin), if set to one of those.
+    /// From `$INSANE_SANE` (auto, system or builtin), if set to one of those.
     pub fn from_env() -> Option<Self> {
-        match std::env::var("FILMSCAN_SANE").ok()?.to_ascii_lowercase().as_str() {
+        match std::env::var("INSANE_SANE").ok()?.to_ascii_lowercase().as_str() {
             "auto" => Some(Choice::Auto),
             "system" => Some(Choice::System),
             "builtin" | "built-in" => Some(Choice::Builtin),
@@ -299,14 +299,14 @@ pub fn choice() -> Choice {
     *CHOICE.lock().unwrap()
 }
 
-/// The built-in libsane: `$FILMSCAN_SANE_DIR/lib/libsane.so.1`, by default under
-/// `~/.local/share/filmscan/sane`.
+/// The built-in libsane: `$INSANE_SANE_DIR/lib/libsane.so.1`, by default under
+/// `~/.local/share/insane/sane`.
 pub fn builtin_path() -> std::path::PathBuf {
-    let dir = std::env::var_os("FILMSCAN_SANE_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+    let dir = std::env::var_os("INSANE_SANE_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
         std::env::var_os("XDG_DATA_HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
-            .join("filmscan/sane")
+            .join("insane/sane")
     });
     dir.join("lib/libsane.so.1")
 }

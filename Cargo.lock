@@ -4051,61 +4051,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filmscan"
-version = "0.1.0"
-dependencies = [
- "craft-behavior",
- "craft-ui",
- "eframe",
- "egui",
- "filmscan-core",
- "filmscan-inpaint",
- "filmscan-photocraft",
- "filmscan-sane",
- "serde_json",
-]
-
-[[package]]
-name = "filmscan-core"
-version = "0.1.0"
-dependencies = [
- "craft-tiff",
- "flate2",
- "photocraft-dust-mask",
- "rayon",
- "rustfft",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "filmscan-inpaint"
-version = "0.1.0"
-dependencies = [
- "burn",
- "sha2 0.11.3",
- "ureq 3.5.2",
- "zip 2.6.1",
-]
-
-[[package]]
-name = "filmscan-photocraft"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "craft-automation",
- "filmscan-core",
- "serde_json",
-]
-
-[[package]]
-name = "filmscan-sane"
-version = "0.1.0"
-dependencies = [
- "libloading 0.9.1",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5297,6 +5242,61 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "insane"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-ui",
+ "eframe",
+ "egui",
+ "insane-core",
+ "insane-inpaint",
+ "insane-photocraft",
+ "insane-sane",
+ "serde_json",
+]
+
+[[package]]
+name = "insane-core"
+version = "0.1.0"
+dependencies = [
+ "craft-tiff",
+ "flate2",
+ "photocraft-dust-mask",
+ "rayon",
+ "rustfft",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "insane-inpaint"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "sha2 0.11.3",
+ "ureq 3.5.2",
+ "zip 2.6.1",
+]
+
+[[package]]
+name = "insane-photocraft"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "craft-automation",
+ "insane-core",
+ "serde_json",
+]
+
+[[package]]
+name = "insane-sane"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.9.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

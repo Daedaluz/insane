@@ -268,7 +268,7 @@ pub fn picture_lines(comps: &[Vec<usize>], red: &Plane, ir: &Plane, scale: f32) 
     comps.par_iter().map(|c| picture_line(c, &lr, &li, scale)).collect()
 }
 
-/// The "Dust score" channel Film Scan saves (see [`photocraft_dust_mask::mask::SCORE_MAX`]):
+/// The "Dust score" channel inSANE saves (see [`photocraft_dust_mask::mask::SCORE_MAX`]):
 /// 0 where a pixel is not itself dark, else its blob score / SCORE_MAX (at least a little above
 /// 0). Marks that are the picture's own lines (found at the lowest threshold, sensitivity 100)
 /// are 0 throughout, so no sensitivity brings them back.

@@ -1,9 +1,9 @@
 //! usage: applyinto <color.u16> <ir.u16> <w> <h> <out.tif>
-use filmscan_core::{dust, pipeline, tiff};
-use filmscan_photocraft::{Base, MaskSource, PhotoCraft, exchange_dir};
+use insane_core::{dust, pipeline, tiff};
+use insane_photocraft::{Base, MaskSource, PhotoCraft, exchange_dir};
 use serde_json::json;
 fn load(p: &str) -> Vec<u16> { std::fs::read(p).unwrap().chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect() }
-fn layer_pixels(pc: &mut PhotoCraft, doc: &str, id: &serde_json::Value, name: &str) -> Result<filmscan_core::ops::Plane, String> {
+fn layer_pixels(pc: &mut PhotoCraft, doc: &str, id: &serde_json::Value, name: &str) -> Result<insane_core::ops::Plane, String> {
     let (e, _) = pc.export_for_fill_masks(doc, &Base::Layer(id.clone()), &[MaskSource::Selection], "Dust mask", name)?;
     Ok(tiff::read_raw16(&e).map_err(|e| e.to_string())?.plane(0))
 }

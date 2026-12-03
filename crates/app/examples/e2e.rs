@@ -1,7 +1,7 @@
 //! An end-to-end run of the app's own jobs, without the window, for testing:
 //!   e2e quick <exposure>                       quick scan; preview + exposure check
 //!   e2e open <scan.tif>                        open a saved scan; every preview it sends
-//!   e2e download                               LaMa's weights from upstream (to $FILMSCAN_LAMA_MODELS)
+//!   e2e download                               LaMa's weights from upstream (to $INSANE_LAMA_MODELS)
 //!   e2e warmup                                 LaMa's GPU warm-up; GPU memory held after it
 //!   e2e fill <in.tif> <mask sample> <out.tif>   LaMa on the GPU as Remove dust runs it
 //!   e2e scan <dpi> <exposure> <name>           scan, save, open, crop, mask (90), export before,
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 
-use filmscan_photocraft::{Base, MaskSource, PhotoCraft};
+use insane_photocraft::{Base, MaskSource, PhotoCraft};
 use job::Msg;
 
 fn out() -> PathBuf {
@@ -33,8 +33,8 @@ fn ppm(path: &std::path::Path, w: usize, h: usize, rgba: &[u8]) {
 /// Runs until a terminal message; prints the log; returns what was seen.
 #[derive(Default)]
 struct Seen {
-    preview: Option<(usize, usize, Vec<u8>, usize, usize, Option<filmscan_core::frame::Frame>)>,
-    exposure: Option<(filmscan_core::exposure::Check, u32, u32)>,
+    preview: Option<(usize, usize, Vec<u8>, usize, usize, Option<insane_core::frame::Frame>)>,
+    exposure: Option<(insane_core::exposure::Check, u32, u32)>,
     opened: Option<(String, u32)>,
     made: Option<serde_json::Value>,
     failed: Option<String>,
@@ -81,7 +81,7 @@ fn settings(dpi: u32, exposure: u32, name: &str) -> job::Settings {
         ir_channels: [true; 3],
         picture_out: true,
         profile,
-        orientation: filmscan_core::ops::Orientation { mirror: std::env::var_os("E2E_MIRROR").is_some(), ..Default::default() },
+        orientation: insane_core::ops::Orientation { mirror: std::env::var_os("E2E_MIRROR").is_some(), ..Default::default() },
         folder: dirs().join("Pictures/Scans"),
         name: name.into(),
         device: None,
@@ -96,8 +96,11 @@ fn dirs() -> PathBuf {
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
-    if let Some(c) = filmscan_sane::Choice::from_env() {
-        filmscan_sane::set_choice(c);
+    for n in insane_photocraft::move_old_folders() {
+        eprintln!("{n}");
+    }
+    if let Some(c) = insane_sane::Choice::from_env() {
+        insane_sane::set_choice(c);
     }
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -133,7 +136,7 @@ fn main() -> Result<(), String> {
         "download" => {
             let t = std::time::Instant::now();
             let mut last = 0;
-            let p = filmscan_inpaint::download::download(&AtomicBool::new(false), |d, n| {
+            let p = insane_inpaint::download::download(&AtomicBool::new(false), |d, n| {
                 if d >= last + 50_000_000 || d == n {
                     println!("[{:5.1}s] {d} of {n}", t.elapsed().as_secs_f32());
                     last = d;
@@ -159,7 +162,7 @@ fn main() -> Result<(), String> {
                 kib / 1024
             };
             let before = gpu();
-            let s = filmscan_inpaint::warm_up()?;
+            let s = insane_inpaint::warm_up()?;
             println!("warm-up {s:.1} s; GPU memory held: {before} MiB before, {} MiB after", gpu());
         }
         "fill" => {
@@ -187,7 +190,7 @@ fn main() -> Result<(), String> {
             // Crop to the suggested frame, as the Crop in PhotoCraft button.
             if let Some(f) = frame {
                 println!("crop rect {:?}", f.crop_rect());
-                job::spawn_geometry(Some(doc.clone()), filmscan_core::tiff::Geometry::Crop(f), 90.0, dpi, tx.clone(), || {});
+                job::spawn_geometry(Some(doc.clone()), insane_core::tiff::Geometry::Crop(f), 90.0, dpi, tx.clone(), || {});
                 wait(&rx, "crop", |m| matches!(m, Msg::Log(_)));
             }
             // The Dust mask, new layer, sensitivity 90.

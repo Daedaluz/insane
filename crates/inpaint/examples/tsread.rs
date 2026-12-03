@@ -1,8 +1,8 @@
-//! usage: tsread <model.pt>: the tensors a TorchScript archive holds, read as Film Scan reads them.
+//! usage: tsread <model.pt>: the tensors a TorchScript archive holds, read as inSANE reads them.
 fn main() -> Result<(), String> {
     let p = std::env::args().nth(1).ok_or("tsread <model.pt>")?;
     let t = std::time::Instant::now();
-    let m = filmscan_inpaint::torchscript::read(std::path::Path::new(&p))?;
+    let m = insane_inpaint::torchscript::read(std::path::Path::new(&p))?;
     let mut k: Vec<_> = m.keys().cloned().collect();
     k.sort();
     println!("{} tensors, {} values, {:.2} s", k.len(), m.values().map(|t| t.data.len()).sum::<usize>(), t.elapsed().as_secs_f32());

@@ -1,5 +1,5 @@
 //! usage: profile <scan.tif>: the infrared's offset from the red down two columns (binned 4×, tiles 128).
-use filmscan_core::{align, tiff};
+use insane_core::{align, tiff};
 fn main() {
     let p = std::env::args().nth(1).unwrap();
     let r = tiff::read_raw16(std::path::Path::new(&p)).unwrap();

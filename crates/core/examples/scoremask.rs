@@ -1,7 +1,7 @@
 //! usage: scoremask <scored.tif> <sensitivity> <out.f32> [expand]: the mask the plug-in makes
-//! from the scan's Dust score (hard, grown as Film Scan asks for LaMa), as raw float32 for
+//! from the scan's Dust score (hard, grown as inSANE asks for LaMa), as raw float32 for
 //! lama_fill.py; prints how much of the frame it covers.
-use filmscan_core::{dust, tiff};
+use insane_core::{dust, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

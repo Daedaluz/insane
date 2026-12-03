@@ -1,7 +1,7 @@
 //! usage: checkalign <scan.tif> [crop.png]: measures and corrects the Infrared against the red,
 //! then shows what is left on a 5 × 5 grid (binned 4×, where tiles match clearly).
-use filmscan_core::{align, tiff};
-fn grid(red: &filmscan_core::ops::Plane, ir: &filmscan_core::ops::Plane, title: &str) {
+use insane_core::{align, tiff};
+fn grid(red: &insane_core::ops::Plane, ir: &insane_core::ops::Plane, title: &str) {
     let (rb, ib) = (align::bin(red, 4), align::bin(ir, 4));
     let s = align::tile_shifts(&rb, &ib, 5, 256);
     println!("{title} (full-size px):");
@@ -29,7 +29,7 @@ fn main() {
         for (i, v) in fixed.px.iter().enumerate() { let (x, y) = (i % w, i / w); if x > 1500 && x < w - 1500 && y > 1500 && y < red.h - 1500 && *v < best.0 { best = (*v, i); } }
         let (cx, cy) = (best.1 % w, best.1 / w);
         let c = 120usize;
-        let crop = |p: &filmscan_core::ops::Plane| -> Vec<f32> { let mut v = Vec::new(); for y in cy - c..cy + c { for x in cx - c..cx + c { v.push(p.px[y * w + x]); } } let mx = v.iter().cloned().fold(0.0f32, f32::max).max(1e-3); v.iter().map(|x| x / mx).collect() };
+        let crop = |p: &insane_core::ops::Plane| -> Vec<f32> { let mut v = Vec::new(); for y in cy - c..cy + c { for x in cx - c..cx + c { v.push(p.px[y * w + x]); } } let mx = v.iter().cloned().fold(0.0f32, f32::max).max(1e-3); v.iter().map(|x| x / mx).collect() };
         let parts = [crop(&red), crop(&ir), crop(&fixed)];
         let s = 2 * c;
         let mut img = image_bytes(s * 3 + 8, s);

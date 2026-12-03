@@ -5,7 +5,7 @@ use serde_json::json;
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
     let (d, layer, file) = (&a[1], &a[2], &a[3]);
-    let mut pc = filmscan_photocraft::PhotoCraft::connect_or_launch()?;
+    let mut pc = insane_photocraft::PhotoCraft::connect_or_launch()?;
     pc.activate(d)?;
     let id = pc.layers(d)?.into_iter().find(|l| &l.1 == layer).ok_or("no such layer")?.0;
     for (src, name) in [("mask", "dump mask"), ("transparency", "dump transparency")] {

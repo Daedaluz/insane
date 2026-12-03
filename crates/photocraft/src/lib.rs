@@ -30,7 +30,28 @@ fn home() -> PathBuf {
 }
 
 fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("filmscan")
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("insane")
+}
+
+/// Moves the folders the program used while it was called Film Scan (`filmscan` under the data,
+/// config and cache folders) to their `insane` names, leaving a link at each old name: the
+/// built-in SANE has its folder compiled in, and a running PhotoCraft may hold the old paths.
+/// Folders already moved, or with a new one in place, are left alone.
+pub fn move_old_folders() -> Vec<String> {
+    let base = |var: &str, dflt: &str| std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(dflt));
+    let mut notes = Vec::new();
+    for root in [base("XDG_DATA_HOME", ".local/share"), base("XDG_CONFIG_HOME", ".config"), base("XDG_CACHE_HOME", ".cache")] {
+        let (old, new) = (root.join("filmscan"), root.join("insane"));
+        let is_dir = std::fs::symlink_metadata(&old).map(|m| m.is_dir()).unwrap_or(false);
+        if !is_dir || new.exists() {
+            continue;
+        }
+        match std::fs::rename(&old, &new).and_then(|()| std::os::unix::fs::symlink("insane", &old)) {
+            Ok(()) => notes.push(format!("moved {} to {}", old.display(), new.display())),
+            Err(e) => notes.push(format!("could not move {}: {e}", old.display())),
+        }
+    }
+    notes
 }
 
 fn port_open(port: u16) -> bool {
@@ -87,7 +108,7 @@ impl LayerInfo {
 /// The label colour that marks a mask layer.
 pub const MASK_LABEL: &str = "green";
 
-/// `layer.setProps` locks for the layers Film Scan makes (the scan, masks, the infrared view):
+/// `layer.setProps` locks for the layers inSANE makes (the scan, masks, the infrared view):
 /// their position is locked, as the Background's is, so a stray drag with the Move tool cannot
 /// shift them off the Infrared channel. Painting, masks, turning, mirroring and cropping the
 /// canvas still work.
@@ -340,7 +361,7 @@ impl PhotoCraft {
     pub fn export_tiff(&mut self, document: &str, file_name: &str) -> Result<PathBuf, String> {
         self.activate(document)?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let copy = format!("filmscan export {stamp}");
+        let copy = format!("insane export {stamp}");
         self.run("image.duplicate", json!({ "name": copy, "mergedOnly": true }))?;
         // The copy must be the one open and active before anything is saved or closed.
         let ci = self.require(&copy)?;
@@ -373,7 +394,7 @@ impl PhotoCraft {
         let k = (max_side as f64 / w.max(h) as f64).min(1.0);
         let (pw, ph) = (((w as f64 * k).round() as u64).max(1), ((h as f64 * k).round() as u64).max(1));
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let copy = format!("filmscan preview {stamp}");
+        let copy = format!("insane preview {stamp}");
         self.run("image.duplicate", json!({ "name": copy }))?;
         let ci = self.require(&copy)?;
         if self.active_index()? != ci {
@@ -520,7 +541,7 @@ impl PhotoCraft {
     /// documents). Replaces an existing layer of that name (and its hand edits; Undo there brings
     /// them back).
     pub fn rebuild_mask_layer(&mut self, document: &str, source: &str, layer: &str, params: &str) -> Result<(), String> {
-        const TEMP: &str = "filmscan mask (temporary)";
+        const TEMP: &str = "insane mask (temporary)";
         self.ensure_dust_plugin()?;
         let params: Value = serde_json::from_str(params).map_err(|e| e.to_string())?;
         self.activate(document)?;
@@ -677,7 +698,7 @@ impl PhotoCraft {
 
     /// [`export_for_fill`](Self::export_for_fill) with several masks, combined.
     pub fn export_for_fill_masks(&mut self, document: &str, base: &Base, masks: &[MaskSource], helper_mask_layer: &str, file_name: &str) -> Result<(PathBuf, usize), String> {
-        const TEMP: &str = "filmscan fill mask (temporary)";
+        const TEMP: &str = "insane fill mask (temporary)";
         if masks.is_empty() {
             return Err("no mask chosen".into());
         }
@@ -849,7 +870,7 @@ impl PhotoCraft {
             notes.push("dropped the selection (it limits the brush; Undo there brings it back)".into());
         }
         for c in self.alpha_channels(document)? {
-            if c.starts_with("filmscan ") && c.ends_with("(temporary)") {
+            if (c.starts_with("insane ") || c.starts_with("filmscan ")) && c.ends_with("(temporary)") {
                 // Left behind by an interrupted rebuild or export.
                 let _ = self.run("channel.delete", json!({ "channel": c }));
                 notes.push(format!("removed the leftover channel \"{c}\""));
@@ -917,7 +938,7 @@ impl PhotoCraft {
     /// temporary channel, the helper layers are hidden, the TIFF is written and the channel
     /// removed. The selection stays. Returns the file and the mask's sample index.
     pub fn export_with_selection(&mut self, document: &str, mask_layer: &str, file_name: &str) -> Result<(PathBuf, usize), String> {
-        const TEMP: &str = "filmscan fill mask (temporary)";
+        const TEMP: &str = "insane fill mask (temporary)";
         self.activate(document)?;
         if !self.has_selection(document)? {
             return Err("nothing is selected in PhotoCraft".into());
@@ -1015,8 +1036,8 @@ impl PhotoCraft {
                 id
             }
         };
-        const TEMP: &str = "filmscan specks (temporary)";
-        const AREA: &str = "filmscan area (temporary)";
+        const TEMP: &str = "insane specks (temporary)";
+        const AREA: &str = "insane area (temporary)";
         for c in [TEMP, AREA] {
             if self.alpha_channels(document)?.iter().any(|x| x == c) {
                 self.run("channel.delete", json!({ "channel": c }))?;
@@ -1070,7 +1091,7 @@ impl PhotoCraft {
     /// a temporary channel, writes the TIFF (`file_name` in the write folder) and removes the
     /// channel again. Returns the file and the mask's sample index in it.
     pub fn export_with_mask_layer(&mut self, document: &str, layer: &str, file_name: &str) -> Result<(PathBuf, usize), String> {
-        const TEMP: &str = "filmscan fill mask (temporary)";
+        const TEMP: &str = "insane fill mask (temporary)";
         let id = self.layer_id(document, layer)?.ok_or_else(|| format!("\"{document}\" has no \"{layer}\" layer"))?;
         self.activate(document)?;
         if self.alpha_channels(document)?.iter().any(|c| c == TEMP) {
@@ -1241,5 +1262,5 @@ impl PhotoCraft {
 
 /// Where scratch files for PhotoCraft go (under the home folder, so PhotoCraft may read them).
 pub fn exchange_dir() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("filmscan")
+    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("insane")
 }

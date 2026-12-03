@@ -3,7 +3,7 @@
 //! outside the box), before the crop is applied in PhotoCraft.
 
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Ui, Vec2, pos2, vec2};
-use filmscan_core::frame::Frame;
+use insane_core::frame::Frame;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handle {

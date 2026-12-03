@@ -13,8 +13,8 @@ fn main() -> Result<(), String> {
     let mut d = Device::vulkan(DeviceKind::DefaultDevice);
     d.configure((FloatDType::F16, IntDType::I32)).map_err(|e| e.to_string())?;
     let t = std::time::Instant::now();
-    let w = filmscan_inpaint::torchscript::read(std::path::Path::new(pt))?;
-    let net = filmscan_inpaint::net::Lama::load(&w, &d)?;
+    let w = insane_inpaint::torchscript::read(std::path::Path::new(pt))?;
+    let net = insane_inpaint::net::Lama::load(&w, &d)?;
     drop(w);
     println!("read + load: {:.2} s", t.elapsed().as_secs_f32());
     let img: Tensor<4> = Tensor::from_data(TensorData::new(read(&format!("{dir}/t{size}-img.f32")), [1, 3, size, size]).convert::<f16>(), &d);

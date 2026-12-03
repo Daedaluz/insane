@@ -28,7 +28,7 @@ few pixels. Areas whose infrared is too low to judge (the slide mount) are left 
 
 ## Build
 
-Part of the Film Scan workspace (which embeds it and installs it into PhotoCraft by itself). From
+Part of the inSANE workspace (which embeds it and installs it into PhotoCraft by itself). From
 the workspace root:
 
 ```bash

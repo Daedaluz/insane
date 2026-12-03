@@ -129,7 +129,7 @@ pub fn encode(img: &Rgbi) -> Result<Vec<u8>, Error> {
         .with(tags::X_RESOLUTION, Value::Rational(vec![rational(img.dpi)]))
         .with(tags::Y_RESOLUTION, Value::Rational(vec![rational(img.dpi)]))
         .with(tags::RESOLUTION_UNIT, Value::Short(vec![2]))
-        .with(tags::SOFTWARE, Value::Ascii(format!("filmscan {}", env!("CARGO_PKG_VERSION"))));
+        .with(tags::SOFTWARE, Value::Ascii(format!("inSANE {}", env!("CARGO_PKG_VERSION"))));
     if !img.extra.is_empty() {
         ifd.set(tags::EXTRA_SAMPLES, Value::Short(vec![0; img.extra.len()]));
         let names: Vec<&str> = img.extra.iter().map(|(n, _)| *n).collect();
@@ -372,7 +372,7 @@ mod tests {
         let p = Plane::new(8, 4);
         let meta = Meta { make: Some("Plustek".into()), model: Some("OpticFilm 8200i".into()), scanned: Some("2026:11:30 08:07:18".into()) };
         let bytes = encode(&Rgbi { red: &p, green: &p, blue: &p, extra: vec![], icc: None, dpi: 1800.0, description: None, meta: meta.clone() }).unwrap();
-        let path = std::env::temp_dir().join(format!("filmscan-meta-{}.tif", std::process::id()));
+        let path = std::env::temp_dir().join(format!("insane-meta-{}.tif", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         let r = read_raw16(&path).unwrap();
         let _ = std::fs::remove_file(&path);

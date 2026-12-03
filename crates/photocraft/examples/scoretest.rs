@@ -1,11 +1,11 @@
 //! usage: scoretest <scored.tif> <sensitivity> [keep|close] [dpi]: opens a scan with a "Dust score" channel,
 //! builds the dust mask from it with the plug-in's score mode, and reports the time; with
 //! `keep`, leaves the document open to look at.
-use filmscan_core::dust;
+use insane_core::dust;
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
     let sens: f32 = a[2].parse().map_err(|_| "sensitivity")?;
-    let mut pc = filmscan_photocraft::PhotoCraft::connect_or_launch()?;
+    let mut pc = insane_photocraft::PhotoCraft::connect_or_launch()?;
     let doc = pc.open(std::path::Path::new(&a[1]))?;
     pc.name_background(&doc, "Scan")?;
     println!("channels {:?}", pc.alpha_channels(&doc)?);

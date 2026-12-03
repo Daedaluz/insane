@@ -1,5 +1,5 @@
 //! usage: frame <color.u16> <ir.u16> <w> <h>: develops and prints the detected frame (infrared and colour).
-use filmscan_core::{frame, ops, pipeline};
+use insane_core::{frame, ops, pipeline};
 fn load(p: &str) -> Vec<u16> { std::fs::read(p).unwrap().chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect() }
 fn main() {
     let a: Vec<String> = std::env::args().collect();

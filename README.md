@@ -1,11 +1,11 @@
-# Film Scan
+# inSANE (LaMa)
 
 Film scanning beside [PhotoCraft](https://github.com/storytold/photocraft), for the Plustek OpticFilm
 8200i (and other SANE film scanners): colour and infrared passes, the infrared aligned to the
 colour, a 16-bit RGBI TIFF with the film's ICC profile, dust masks from the infrared and dust
 removal with LaMa, all handed to PhotoCraft over its control channel.
 
-![The Scan tab](screenshots/filmscan-scan.png)
+![The Scan tab](screenshots/insane-scan.png)
 
 ## What it does
 
@@ -32,7 +32,7 @@ which does those on its main thread.
 
 | Crate / plug-in | |
 |---|---|
-| `crates/app` | `filmscan`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
+| `crates/app` | `insane`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
 | `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
 | `crates/sane` | a small safe wrapper over libsane, loaded at run time: the system's or the built-in one (`tools/sane`) |
 | `crates/inpaint` | dust and object filling with LaMa on the GPU: big-lama in Burn (Vulkan, f16), its TorchScript weights read and downloaded, tiles, objects |
@@ -41,17 +41,17 @@ which does those on its main thread.
 
 ## Needs
 
-- SANE, for scanning; opened at run time, so without it Film Scan still starts (saved scans,
-  masks and dust removal work). Either the system's or Film Scan's built-in one, chosen on the
-  Scan tab while it runs (or `FILMSCAN_SANE=auto|system|builtin`): `tools/sane/build.sh` builds
+- SANE, for scanning; opened at run time, so without it inSANE still starts (saved scans,
+  masks and dust removal work). Either the system's or inSANE's built-in one, chosen on the
+  Scan tab while it runs (or `INSANE_SANE=auto|system|builtin`): `tools/sane/build.sh` builds
   libsane with only the genesys backend, from the branch with the OpticFilm 8200i fixes, into
-  `~/.local/share/filmscan/sane`. Stock SANE scans the 8200i in colour and infrared; the fixes
-  (the `exposure` option, infrared dark shading, gray scans) add Film Scan's exposure setting
+  `~/.local/share/insane/sane`. Stock SANE scans the 8200i in colour and infrared; the fixes
+  (the `exposure` option, infrared dark shading, gray scans) add inSANE's exposure setting
   and a cleaner infrared. The scanner's USB permission still comes from SANE's udev rules.
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
-  Film Scan starts its own PhotoCraft (control port 7879) and reuses it while it runs.
+  inSANE starts its own PhotoCraft (control port 7879) and reuses it while it runs.
 - For dust removal, LaMa: big-lama's weights (`big-lama.pt`, 206 MB, downloaded from the Dust tab
-  into `~/.local/share/filmscan/lama`); then only the graphics driver with Vulkan is needed. Or the
+  into `~/.local/share/insane/lama`); then only the graphics driver with Vulkan is needed. Or the
   Python fallback in `~/.local/opt/lama` (`lama_fill.py`, `big-lama.pt`, a venv with PyTorch).
   See [tools/lama](tools/lama/README.md).
 - Film profiles (optional): `~/.local/share/color/icc/**/*.icc`, e.g. SilverFast's `SFprofT`.
@@ -60,7 +60,7 @@ which does those on its main thread.
 
 ```bash
 ./build.sh                      # the plug-in (wasm), then the app
-target/release/filmscan [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
+target/release/insane [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
 cargo test --release
 ```
 

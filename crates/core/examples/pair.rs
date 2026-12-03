@@ -1,5 +1,5 @@
 //! usage: pair <scan.tif> <out.ppm>: red | infrared side by side, 8× smaller, for a quick look.
-use filmscan_core::{align, tiff};
+use insane_core::{align, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

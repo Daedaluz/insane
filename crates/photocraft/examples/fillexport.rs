@@ -1,7 +1,7 @@
 //! usage: fillexport <document> <base layer> <mask layer> <file name>: exports what Remove dust
 //! would fill: the base layer with the mask layer's mask as an extra channel. Prints the file and
 //! the mask's sample index.
-use filmscan_photocraft::{Base, MaskSource, PhotoCraft};
+use insane_photocraft::{Base, MaskSource, PhotoCraft};
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
     let mut pc = PhotoCraft::connect_or_launch()?;

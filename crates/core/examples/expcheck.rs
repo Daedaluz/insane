@@ -1,5 +1,5 @@
 //! usage: expcheck <scan.tif> <exposure %>: clipping and the suggested exposure for a saved scan.
-use filmscan_core::{exposure, frame, tiff};
+use insane_core::{exposure, frame, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

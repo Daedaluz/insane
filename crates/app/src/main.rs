@@ -1,4 +1,4 @@
-//! filmscan: scans slides on the Plustek OpticFilm 8200i (colour + infrared), aligns the passes,
+//! insane: scans slides on the Plustek OpticFilm 8200i (colour + infrared), aligns the passes,
 //! writes a 16-bit RGBI TIFF with the film profile, removes dust with LaMa and hands the result to
 //! PhotoCraft. Built on craft-libs' app shell, so it looks like PhotoCraft.
 
@@ -18,7 +18,7 @@ use craft_ui::shell::app::{AppSpec, ShellApp};
 use egui::{Context, TextureHandle, Ui};
 
 use crop_ui::CropEdit;
-use filmscan_core::frame::Frame;
+use insane_core::frame::Frame;
 use job::{Msg, Settings};
 
 fn home() -> PathBuf {
@@ -82,7 +82,7 @@ struct App {
     quick: bool,
     /// How the last scan's exposure fitted: the check, the exposure it was made at, the
     /// suggestion.
-    exposure_check: Option<(filmscan_core::exposure::Check, u32, u32)>,
+    exposure_check: Option<(insane_core::exposure::Check, u32, u32)>,
     settings: Settings,
     profiles: Vec<(String, PathBuf)>,
     profile_ix: Option<usize>,
@@ -130,7 +130,7 @@ struct App {
     /// The infrared view layer is on (as far as this window switched it).
     show_infrared: bool,
     /// What shows under the mask when it is made ready to paint.
-    paint_over: filmscan_photocraft::Reference,
+    paint_over: insane_photocraft::Reference,
     remask_pending: Option<f32>,
     /// The running job is Remove dust (keeps the scan's name).
     removing: bool,
@@ -620,7 +620,7 @@ impl App {
             ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(320.0));
             return;
         }
-        if filmscan_inpaint::available() {
+        if insane_inpaint::available() {
             match &self.lama {
                 Some(job::LamaState::Preparing) => {
                     ui.horizontal(|ui| {
@@ -634,7 +634,7 @@ impl App {
                 Some(job::LamaState::Failed(e)) => {
                     ui.label(weak(format!(
                         "LaMa: the GPU could not be prepared ({e}){}",
-                        if filmscan_core::dust::lama_available() { "; Remove dust uses Python instead" } else { "" }
+                        if insane_core::dust::lama_available() { "; Remove dust uses Python instead" } else { "" }
                     )));
                 }
                 _ => {
@@ -647,21 +647,21 @@ impl App {
             ui.label(weak(format!("LaMa: {e}")));
         }
         ui.horizontal(|ui| {
-            let size = filmscan_inpaint::download::SIZE as f32 / 1e6;
+            let size = insane_inpaint::download::SIZE as f32 / 1e6;
             if ui
                 .button(format!("Download LaMa ({size:.0} MB)"))
                 .on_hover_text(format!(
                     "big-lama's weights (Apache 2.0) from {}, into {}. Needed once; then dust removal runs on the GPU",
-                    filmscan_inpaint::download::URL,
-                    filmscan_inpaint::model_dir().display()
+                    insane_inpaint::download::URL,
+                    insane_inpaint::model_dir().display()
                 ))
                 .clicked()
             {
-                self.lama = Some(job::LamaState::Downloading(0, filmscan_inpaint::download::SIZE));
+                self.lama = Some(job::LamaState::Downloading(0, insane_inpaint::download::SIZE));
                 let ctx = self.ctx.clone();
                 job::spawn_lama_download(self.side.0.clone(), move || ctx.request_repaint());
             }
-            if filmscan_core::dust::lama_available() {
+            if insane_core::dust::lama_available() {
                 ui.label(weak("Until then: Python (lama_fill.py)".into()));
             } else {
                 ui.label(weak("LaMa is not installed".into()));
@@ -703,7 +703,7 @@ impl App {
         let pixel_layers: Vec<(serde_json::Value, String)> = src
             .layers
             .iter()
-            .filter(|l| l.pixels && !l.is_mask_layer() && l.name != filmscan_photocraft::INFRARED_VIEW)
+            .filter(|l| l.pixels && !l.is_mask_layer() && l.name != insane_photocraft::INFRARED_VIEW)
             .map(|l| (l.id.clone(), l.name.clone()))
             .collect();
         egui::Grid::new("fill").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -794,7 +794,7 @@ impl App {
                 {
                     let ctx = self.ctx.clone();
                     let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-                    job::spawn_geometry(self.last_doc.clone(), filmscan_core::tiff::Geometry::Crop(f), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+                    job::spawn_geometry(self.last_doc.clone(), insane_core::tiff::Geometry::Crop(f), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
                 }
             }
             None => {
@@ -852,7 +852,7 @@ impl App {
         }
         let ctx = self.ctx.clone();
         let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-        job::spawn_geometry(self.last_doc.clone(), filmscan_core::tiff::Geometry::Rotate(quarters), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+        job::spawn_geometry(self.last_doc.clone(), insane_core::tiff::Geometry::Rotate(quarters), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
     }
 
     /// Mirrors the next scans, the preview, the crop box and the last scan's document.
@@ -871,7 +871,7 @@ impl App {
         }
         let ctx = self.ctx.clone();
         let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-        job::spawn_geometry(self.last_doc.clone(), filmscan_core::tiff::Geometry::Flip { horizontal }, self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+        job::spawn_geometry(self.last_doc.clone(), insane_core::tiff::Geometry::Flip { horizontal }, self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
     }
 
     fn controls(&mut self, ui: &mut Ui) {
@@ -903,14 +903,14 @@ impl App {
     /// Scan: the scanner, the scan settings, Quick scan and Scan; Open a saved scan.
     /// Which SANE scans: the system's, the built-in one, or the system's when installed.
     fn sane_picker(&mut self, ui: &mut Ui, busy: bool) {
-        use filmscan_sane::{Choice, Which};
-        let (sys, built) = (filmscan_sane::system_available(), filmscan_sane::builtin_available());
+        use insane_sane::{Choice, Which};
+        let (sys, built) = (insane_sane::system_available(), insane_sane::builtin_available());
         let label = |c: Choice| match c {
             Choice::Auto => "Automatic",
             Choice::System => "System",
             Choice::Builtin => "Built-in",
         };
-        let mut c = filmscan_sane::choice();
+        let mut c = insane_sane::choice();
         ui.horizontal(|ui| {
             ui.label("SANE");
             ui.add_enabled_ui(!busy, |ui| {
@@ -922,20 +922,20 @@ impl App {
                     });
                     ui.add_enabled_ui(built.is_ok(), |ui| {
                         ui.selectable_value(&mut c, Choice::Builtin, label(Choice::Builtin)).on_hover_text(
-                            built.as_ref().err().cloned().unwrap_or_else(|| format!("Film Scan's own SANE with the OpticFilm 8200i fixes ({})", filmscan_sane::builtin_path().display())),
+                            built.as_ref().err().cloned().unwrap_or_else(|| format!("inSANE's own SANE with the OpticFilm 8200i fixes ({})", insane_sane::builtin_path().display())),
                         );
                     });
                 });
             });
-            let now = match filmscan_sane::available() {
+            let now = match insane_sane::available() {
                 Ok(Which::System) => "using the system's".to_string(),
                 Ok(Which::Builtin) => "using the built-in one".to_string(),
                 Err(_) => "none available".to_string(),
             };
             ui.label(egui::RichText::new(now).small());
         });
-        if c != filmscan_sane::choice() {
-            filmscan_sane::set_choice(c);
+        if c != insane_sane::choice() {
+            insane_sane::set_choice(c);
             self.devices = None;
             self.caps = None;
             let ctx = self.ctx.clone();
@@ -946,11 +946,11 @@ impl App {
     fn scan_tab(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
         self.sane_picker(ui, busy);
-        if let Err(e) = filmscan_sane::available() {
+        if let Err(e) = insane_sane::available() {
             ui.label(egui::RichText::new("No SANE to scan with, so scanning is off.").strong());
             ui.label(
                 egui::RichText::new(format!(
-                    "Install SANE (the sane package), or build Film Scan's own with tools/sane/build.sh, and choose it above. \
+                    "Install SANE (the sane package), or build inSANE's own with tools/sane/build.sh, and choose it above. \
                      Saved scans open as usual, and masks and dust removal work. ({e})"
                 ))
                 .small(),
@@ -1170,15 +1170,15 @@ impl App {
         let has_ir = self.sources.as_ref().is_some_and(|s| s.channels.iter().any(|c| c == "Infrared"));
         ui.horizontal(|ui| {
             ui.label("Paint over");
-            ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Scan, "Scan")
+            ui.selectable_value(&mut self.paint_over, insane_photocraft::Reference::Scan, "Scan")
                 .on_hover_text("The scan as it is: the infrared view and the Dust removed layers are hidden, so the dust shows");
             ui.add_enabled_ui(has_ir, |ui| {
-                ui.selectable_value(&mut self.paint_over, filmscan_photocraft::Reference::Infrared, "Infrared")
+                ui.selectable_value(&mut self.paint_over, insane_photocraft::Reference::Infrared, "Infrared")
                     .on_hover_text("The infrared view, right under the mask: the dust as the infrared sees it");
             });
         });
-        if !has_ir && self.paint_over == filmscan_photocraft::Reference::Infrared {
-            self.paint_over = filmscan_photocraft::Reference::Scan;
+        if !has_ir && self.paint_over == insane_photocraft::Reference::Infrared {
+            self.paint_over = insane_photocraft::Reference::Scan;
         }
         let target = self.remask_layer();
         let doc = self.sources.as_ref().map(|s| s.document.clone()).or(self.last_doc.clone());
@@ -1192,7 +1192,7 @@ impl App {
             .clicked()
         {
             if let Some(doc) = doc {
-                self.show_infrared = self.paint_over == filmscan_photocraft::Reference::Infrared;
+                self.show_infrared = self.paint_over == insane_photocraft::Reference::Infrared;
                 let ctx = self.ctx.clone();
                 job::spawn_ready_to_paint(doc, target, self.paint_over, self.side.0.clone(), move || ctx.request_repaint());
             }
@@ -1278,8 +1278,8 @@ impl ShellApp for App {
 }
 
 fn main() {
-    let spec = AppSpec::new("se.daedaluz.filmscan", "Film Scan", Defaults::new([1100.0, 720.0], [760.0, 480.0]));
-    // filmscan [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
+    let spec = AppSpec::new("se.daedaluz.insane", "inSANE (LaMa)", Defaults::new([1100.0, 720.0], [760.0, 480.0]));
+    // insane [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
     let mut tab = Tab::Scan;
     let mut photocraft = true;
     let mut open = None;
@@ -1295,15 +1295,18 @@ fn main() {
             }
             "--no-photocraft" => photocraft = false,
             "-h" | "--help" => {
-                println!("usage: filmscan [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]");
+                println!("usage: insane [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]");
                 return;
             }
             p => open = Some(PathBuf::from(p)),
         }
     }
+    for n in insane_photocraft::move_old_folders() {
+        eprintln!("insane: {n}");
+    }
     if let Err(e) = craft_ui::shell::app::run(spec, move |ctx| {
-        if let Some(c) = filmscan_sane::Choice::from_env() {
-            filmscan_sane::set_choice(c);
+        if let Some(c) = insane_sane::Choice::from_env() {
+            insane_sane::set_choice(c);
         }
         let mut app = App::new(ctx);
         {
@@ -1325,7 +1328,7 @@ fn main() {
 
 /// What the Scan tab says about the last scan's exposure (and whether it is a warning), or
 /// nothing when it fitted.
-fn exposure_note(c: &filmscan_core::exposure::Check, at: u32, suggested: u32) -> Option<(String, bool)> {
+fn exposure_note(c: &insane_core::exposure::Check, at: u32, suggested: u32) -> Option<(String, bool)> {
     if c.too_bright() {
         let mut t = format!("At {at}%, {:.1}% of the picture is clipped to white", c.clipped * 100.0);
         if c.overflow > 0.0002 {

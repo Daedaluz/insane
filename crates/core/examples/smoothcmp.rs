@@ -1,6 +1,6 @@
 //! usage: smoothcmp <scan.tif> <out-prefix>: dust masks without and with the smoothing, on the
 //! dark and light parts of the film, how many separate specks, and crops.
-use filmscan_core::{ops::Plane, tiff};
+use insane_core::{ops::Plane, tiff};
 use photocraft_dust_mask::mask;
 fn run(ir: &Plane, sens: f32, smooth: bool) -> Plane {
     let mut p = photocraft_dust_mask::params(sens, 24, 8, true, 1);

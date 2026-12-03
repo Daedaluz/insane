@@ -1,5 +1,5 @@
 [package]
-name = "filmscan"
+name = "insane"
 description = "Film scanning beside PhotoCraft: OpticFilm passes, infrared alignment, RGBI TIFF, LaMa dust removal"
 version.workspace = true
 edition.workspace = true
@@ -7,10 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-filmscan-core = { path = "../core" }
-filmscan-sane = { path = "../sane" }
-filmscan-photocraft = { path = "../photocraft" }
-filmscan-inpaint = { path = "../inpaint" }
+insane-core = { path = "../core" }
+insane-sane = { path = "../sane" }
+insane-photocraft = { path = "../photocraft" }
+insane-inpaint = { path = "../inpaint" }
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "af4e8181e69dd26d6f3537b881dd78ec466d374d", features = ["app"] }
 craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "af4e8181e69dd26d6f3537b881dd78ec466d374d" }
 egui = "0.37"

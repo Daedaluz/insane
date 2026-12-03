@@ -1,6 +1,6 @@
 //! usage: area <color.u16> <ir.u16> <w> <h> <out.tif>
-use filmscan_core::{dust, pipeline, tiff};
-use filmscan_photocraft::{Base, MaskSource, PhotoCraft};
+use insane_core::{dust, pipeline, tiff};
+use insane_photocraft::{Base, MaskSource, PhotoCraft};
 use serde_json::json;
 fn load(p: &str) -> Vec<u16> { std::fs::read(p).unwrap().chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect() }
 fn main() -> Result<(), String> {

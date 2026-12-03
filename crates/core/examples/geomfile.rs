@@ -1,5 +1,5 @@
 //! usage: geomfile <file.tif>: turns, mirrors and crops the file, timing each and checking the channels.
-use filmscan_core::{frame::Frame, tiff::{self, Geometry}};
+use insane_core::{frame::Frame, tiff::{self, Geometry}};
 fn main() {
     let p = std::path::PathBuf::from(std::env::args().nth(1).unwrap());
     let r = tiff::read_raw16(&p).unwrap();

@@ -1,5 +1,5 @@
 [package]
-name = "filmscan-sane"
+name = "insane-sane"
 description = "Small safe wrapper over libsane (SANE scanner access)"
 version.workspace = true
 edition.workspace = true

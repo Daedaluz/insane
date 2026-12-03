@@ -1,5 +1,5 @@
 [package]
-name = "filmscan-inpaint"
+name = "insane-inpaint"
 description = "Dust filling with LaMa on the GPU (Burn, Vulkan): tiles, adaptive tile sizes, progress"
 version.workspace = true
 edition.workspace = true

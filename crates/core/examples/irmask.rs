@@ -1,5 +1,5 @@
 //! usage: irmask <scan.tif> <out.ppm> <cx> <cy> <size> <sensitivity>: infrared (stretched) | red | mask on infrared.
-use filmscan_core::{dust, ops::Plane, tiff};
+use insane_core::{dust, ops::Plane, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

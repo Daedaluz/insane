@@ -1,7 +1,7 @@
 //! Scans a colour pass and an infrared pass; writes raw native-endian u16 files.
 //! usage: scan <dpi> <out-prefix>
 use std::sync::atomic::AtomicBool;
-use filmscan_sane::{Sane, Value};
+use insane_sane::{Sane, Value};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();

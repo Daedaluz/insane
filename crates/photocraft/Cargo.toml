@@ -1,5 +1,5 @@
 [package]
-name = "filmscan-photocraft"
+name = "insane-photocraft"
 description = "Drives PhotoCraft over its control channel: open scans, add the dust layer, crop and straighten"
 version.workspace = true
 edition.workspace = true
@@ -12,4 +12,4 @@ serde_json = "1"
 base64 = "0.22"
 
 [dev-dependencies]
-filmscan-core = { path = "../core" }
+insane-core = { path = "../core" }

@@ -1,6 +1,6 @@
 //! usage: metasample <out.tif>: a small RGB TIFF with scanner metadata, for checking what other
 //! programs read from it.
-use filmscan_core::{ops::Plane, tiff};
+use insane_core::{ops::Plane, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let p = Plane { w: 64, h: 48, px: vec![0.5; 64 * 48] };

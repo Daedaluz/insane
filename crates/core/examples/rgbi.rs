@@ -1,6 +1,6 @@
 //! Raw colour + IR passes (from the sane `scan` example) -> aligned RGBI TIFF.
 //! usage: rgbi <color.u16> <ir.u16> <width> <height> <dpi> <out.tif> [profile.icc]
-use filmscan_core::{align, ops, tiff};
+use insane_core::{align, ops, tiff};
 
 fn load(path: &str, w: usize, h: usize) -> Vec<ops::Plane> {
     let b = std::fs::read(path).unwrap();

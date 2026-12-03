@@ -82,7 +82,7 @@ pub fn coverage(m: &Plane) -> f32 {
 
 /// Where the LaMa tool lives.
 pub fn lama_dir() -> PathBuf {
-    std::env::var_os("FILMSCAN_LAMA_DIR")
+    std::env::var_os("INSANE_LAMA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/opt/lama"))
 }

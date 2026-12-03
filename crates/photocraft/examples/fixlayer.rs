@@ -3,7 +3,7 @@
 use serde_json::json;
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
-    let mut pc = filmscan_photocraft::PhotoCraft::connect_or_launch()?;
+    let mut pc = insane_photocraft::PhotoCraft::connect_or_launch()?;
     let i = pc.activate(&a[1])?;
     let list = pc.run("layer.list", json!({ "document": i }))?;
     let l = list["layers"].as_array().into_iter().flatten().find(|l| l["name"] == a[2].as_str()).cloned().ok_or("no such layer")?;

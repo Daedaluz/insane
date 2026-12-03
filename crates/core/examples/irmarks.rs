@@ -2,7 +2,7 @@
 //! (stretched) with the specks from the Dust score marked in green: <prefix>-all.ppm (2× smaller,
 //! or full size with FULL=1)
 //! and, with a centre and size, <prefix>-crop.ppm at full size.
-use filmscan_core::{align, dust, frame, ops::Plane, tiff};
+use insane_core::{align, dust, frame, ops::Plane, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

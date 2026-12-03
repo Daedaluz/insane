@@ -1,7 +1,7 @@
 //! Times the calls the fill lists use, on every open document.
 use serde_json::json;
 fn main() -> Result<(), String> {
-    let mut pc = filmscan_photocraft::PhotoCraft::attach_if_running().ok_or("PhotoCraft is not running")?;
+    let mut pc = insane_photocraft::PhotoCraft::attach_if_running().ok_or("PhotoCraft is not running")?;
     let t = std::time::Instant::now();
     let s = pc.call("ui.inspect", json!({}))?;
     println!("ui.inspect {:.0} ms", t.elapsed().as_secs_f64() * 1e3);

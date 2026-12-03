@@ -1,6 +1,6 @@
 //! usage: crosstalk <scan.tif>: how the infrared follows the picture: the median infrared for
 //! each band of red (linear), inside the picture.
-use filmscan_core::{frame, tiff};
+use insane_core::{frame, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

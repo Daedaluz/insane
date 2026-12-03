@@ -2,7 +2,7 @@
 //!
 //! Run it on the Infrared channel of a film scan (Channels panel: target "Infrared", then
 //! Filter › Plug-ins › Infrared Dust Mask…). With `score`, run it on the "Dust score" channel
-//! Film Scan saves instead: the specks are already found there (against the local noise, the
+//! inSANE saves instead: the specks are already found there (against the local noise, the
 //! picture's lines left out), and the plug-in only applies the sensitivity and grows the marks. It replaces the channel's infrared transmission by a
 //! dust mask, white where dust, hairs and scratches block the infrared. Load that channel as a
 //! selection and fill it (Edit › Content-Aware Fill) to remove the dust from the picture.
@@ -19,7 +19,7 @@ const MANIFEST: &str = r#"{
   "version": "0.5.0",
   "kind": "filter",
   "author": "Tobias Assarsson",
-  "description": "Turns a film scan's infrared channel into a dust mask (white = dust). Run it on the Infrared channel (or, with Score, on Film Scan's Dust score channel), then load the channel as a selection and fill it.",
+  "description": "Turns a film scan's infrared channel into a dust mask (white = dust). Run it on the Infrared channel (or, with Score, on inSANE's Dust score channel), then load the channel as a selection and fill it.",
   "params": {
     "sensitivity": {"type": "number", "min": 1, "max": 100, "default": 70},
     "size": {"type": "int", "min": 1, "max": 24, "default": 12, "unit": "px"},

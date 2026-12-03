@@ -1,7 +1,7 @@
 //! usage: painttest <document> scan|infrared: breaks the paint state (Scan layer selected, the
 //! Infrared channel targeted, the mask layer hidden with its mask off, a selection), then
 //! makes it ready to paint and prints the state.
-use filmscan_photocraft::{PhotoCraft, Reference};
+use insane_photocraft::{PhotoCraft, Reference};
 use serde_json::json;
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();

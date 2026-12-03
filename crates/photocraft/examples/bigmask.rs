@@ -1,7 +1,7 @@
 //! usage: bigmask <color.u16> <ir.u16> <w> <h> <scale> <out.tif>: a large scan (the passes enlarged
-//! `scale` times), the mask rebuilt in tiles; times it, compares with Film Scan's own mask.
-use filmscan_core::{dust, ops::Plane, pipeline, tiff};
-use filmscan_photocraft::{Base, MaskSource, PhotoCraft};
+//! `scale` times), the mask rebuilt in tiles; times it, compares with inSANE's own mask.
+use insane_core::{dust, ops::Plane, pipeline, tiff};
+use insane_photocraft::{Base, MaskSource, PhotoCraft};
 fn load(p: &str) -> Vec<u16> { std::fs::read(p).unwrap().chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect() }
 fn up(p: &Plane, k: usize) -> Plane {
     let (w, h) = (p.w * k, p.h * k);

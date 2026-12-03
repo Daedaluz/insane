@@ -1,6 +1,6 @@
 //! usage: xtcrop <scan.tif> <dpi> <out.ppm> <cx> <cy> <size> <sensitivity>: a full-size crop:
 //! the colour | the corrected infrared (stretched) | the mask over it.
-use filmscan_core::{crosstalk, dust, frame, tiff};
+use insane_core::{crosstalk, dust, frame, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

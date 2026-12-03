@@ -2,7 +2,7 @@
 //! taken out, closing in the plug-in) against noise-relative detection: coverage and speck
 //! counts per sensitivity, and pictures at the first one: <prefix>-all.ppm (2× smaller; top
 //! current, bottom new) and <prefix>-crop.ppm (full size, an asphalt patch: infrared | current | new).
-use filmscan_core::{align, crosstalk, detect, dust, frame, ops::Plane, tiff};
+use insane_core::{align, crosstalk, detect, dust, frame, ops::Plane, tiff};
 fn components(m: &Plane) -> usize {
     let (w, h) = (m.w, m.h);
     let mut seen = vec![false; w * h];

@@ -1,6 +1,6 @@
 //! usage: orient <color.u16> <ir.u16> <w> <h> <out.tif>
-use filmscan_core::{dust, pipeline, tiff};
-use filmscan_photocraft::PhotoCraft;
+use insane_core::{dust, pipeline, tiff};
+use insane_photocraft::PhotoCraft;
 fn load(p: &str) -> Vec<u16> { std::fs::read(p).unwrap().chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect() }
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();

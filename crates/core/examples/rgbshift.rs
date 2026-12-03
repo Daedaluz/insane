@@ -1,6 +1,6 @@
 //! usage: rgbshift <scan.tif>: how far the green and blue sit from the red, on a 7 × 7 grid
 //! (full-size px, from 2× binned tiles; peak height in brackets).
-use filmscan_core::{align, tiff};
+use insane_core::{align, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

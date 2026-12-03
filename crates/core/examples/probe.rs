@@ -1,7 +1,7 @@
 //! usage: probe <scan.tif> <dpi> <x0> <y0> <x1> <y1>: the marks (at the lowest threshold) that
 //! touch a window, with their size, scores and the line test's measurements. The scan's
 //! infrared must be as scanned.
-use filmscan_core::{crosstalk, detect, frame, tiff};
+use insane_core::{crosstalk, detect, frame, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();

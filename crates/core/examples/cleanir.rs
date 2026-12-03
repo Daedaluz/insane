@@ -3,7 +3,7 @@
 //! metadata and dpi are kept. When the infrared is already corrected (scans made since the
 //! picture is taken out), it is kept and only the Dust score is added, worked out from it: the
 //! correction weakened specks and noise alike, and the score weighs one against the other.
-use filmscan_core::{crosstalk, detect, frame, tiff};
+use insane_core::{crosstalk, detect, frame, tiff};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = tiff::read_raw16(std::path::Path::new(&a[1])).unwrap();
@@ -32,9 +32,9 @@ fn main() {
         println!("under the darkest parts {:.0}% of the infrared came through; dust score in {:.1} s", curve.factor[0] * 100.0, t.elapsed().as_secs_f32());
         fixed
     };
-    let others: Vec<(String, filmscan_core::ops::Plane)> =
+    let others: Vec<(String, insane_core::ops::Plane)> =
         r.extra_names.iter().enumerate().filter(|(i, n)| 3 + i != k && n.as_str() != "Dust score").map(|(i, n)| (n.clone(), r.plane(3 + i))).collect();
-    let mut extra: Vec<(&str, &filmscan_core::ops::Plane)> = vec![("Infrared", &fixed), ("Dust score", &score)];
+    let mut extra: Vec<(&str, &insane_core::ops::Plane)> = vec![("Infrared", &fixed), ("Dust score", &score)];
     extra.extend(others.iter().map(|(n, p)| (n.as_str(), p)));
     let before = r.description.clone().unwrap_or_default();
     let desc = Some(if corrected { format!("{before}; dust score") } else { format!("{before}; picture taken out of the infrared; dust score") });

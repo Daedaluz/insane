@@ -1,7 +1,7 @@
 //! usage: maskplugin <color.u16> <ir.u16> <w> <h> <out.tif>: can the plug-in run on a fill layer's
 //! mask, and can Apply Image copy the infrared into it?
-use filmscan_core::{dust, pipeline, tiff};
-use filmscan_photocraft::{Base, MaskSource, PhotoCraft, DUST_MASK_ID};
+use insane_core::{dust, pipeline, tiff};
+use insane_photocraft::{Base, MaskSource, PhotoCraft, DUST_MASK_ID};
 use serde_json::json;
 fn load(p: &str) -> Vec<u16> { std::fs::read(p).unwrap().chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect() }
 fn main() -> Result<(), String> {

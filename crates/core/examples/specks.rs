@@ -1,6 +1,6 @@
 //! usage: specks <scan.tif>: after aligning the infrared (affine, and with the displacement map),
 //! how far each dust speck's centre in the infrared is from the same speck in the red.
-use filmscan_core::{align, dust, ops::Plane, tiff};
+use insane_core::{align, dust, ops::Plane, tiff};
 fn centroid(p: &Plane, bg: &Plane, x0: usize, y0: usize, r: usize) -> Option<(f64, f64, f64)> {
     let (mut sw, mut sx, mut sy) = (0.0, 0.0, 0.0);
     for y in y0.saturating_sub(r)..(y0 + r).min(p.h) { for x in x0.saturating_sub(r)..(x0 + r).min(p.w) {
@@ -17,10 +17,10 @@ fn main() {
     let (mut red, ir) = (r.plane(0), r.plane(k));
     for v in red.px.iter_mut() { *v = v.powf(2.2); }
     let m = align::measure(&red, &ir);
-    let red_bg = filmscan_core::ops::gaussian(&red, 12.0);
+    let red_bg = insane_core::ops::gaussian(&red, 12.0);
     for (name, al) in [("affine", align::Alignment { field: None, ..m.clone() }), ("displacement map", m.clone())] {
         let a = align::apply(&ir, &al);
-        let a_bg = filmscan_core::ops::gaussian(&a, 12.0);
+        let a_bg = insane_core::ops::gaussian(&a, 12.0);
         let mask = dust::lama_mask(&a, &dust::MaskSettings { sensitivity: 60.0, ..dust::MaskSettings::for_dpi(7200.0) }, 0);
         // Small compact specks: sample mask pixels on a coarse lattice, one speck per 300 px cell.
         let mut offs = Vec::new();

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds Film Scan's built-in SANE: libsane with only the genesys backend (the OpticFilm
+# Builds inSANE's built-in SANE: libsane with only the genesys backend (the OpticFilm
 # 8200i's), from a sane-backends branch with the 8200i fixes, installed into
-# ~/.local/share/filmscan/sane (or $FILMSCAN_SANE_DIR). Its backend and config folders are
-# compiled in, so Film Scan can switch between it and the system's SANE while running.
+# ~/.local/share/insane/sane (or $INSANE_SANE_DIR). Its backend and config folders are
+# compiled in, so inSANE can switch between it and the system's SANE while running.
 #   tools/sane/build.sh [SOURCE [BRANCH]]
 # SOURCE: a sane-backends git URL or local clone (default: the fork with the fixes).
 # Needs: a C/C++ compiler, autoconf, autoconf-archive, automake, libtool, gettext (autopoint),
@@ -10,7 +10,7 @@
 set -eu
 src=${1:-https://gitlab.com/daedaluz/sane-backends.git}
 branch=${2:-genesys-opticfilm-8200i-gray-exposure}
-prefix=${FILMSCAN_SANE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/filmscan/sane}
+prefix=${INSANE_SANE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/insane/sane}
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 git clone --quiet --depth 1 --branch "$branch" "$src" "$work/src" 2>/dev/null ||
