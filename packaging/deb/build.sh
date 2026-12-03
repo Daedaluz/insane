@@ -8,7 +8,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -qq -y --no-install-recommends ca-certificates git rustup build-essential \
     pkg-config autoconf autoconf-archive automake libtool gettext autopoint libusb-1.0-0-dev \
-    dpkg-dev >/dev/null
+    python3 dpkg-dev >/dev/null
 export CARGO_TARGET_DIR=/out/target-$suffix
 cd /src
 rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install >/dev/null

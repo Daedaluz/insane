@@ -138,9 +138,9 @@ Linux only for now (x86_64; SANE is loaded as `libsane.so.1`). From source:
      genesys, without the 8200i fixes; or
    - the built-in one, with the fixes: `tools/sane/build.sh` (clones the fork's branch). It
      needs a C/C++ compiler, autoconf, autoconf-archive, automake, libtool, gettext (autopoint),
-     pkg-config and libusb-1.0 headers: on Arch `base-devel autoconf-archive libusb`, on
-     Debian/Ubuntu `build-essential autoconf autoconf-archive automake libtool gettext autopoint
-     pkg-config libusb-1.0-0-dev`.
+     pkg-config, Python 3 and libusb-1.0 headers: on Arch `base-devel autoconf-archive python
+     libusb`, on Debian/Ubuntu `build-essential autoconf autoconf-archive automake libtool gettext
+     autopoint pkg-config python3 libusb-1.0-0-dev`.
 
    Either way the scanner's USB permission comes from SANE's udev rules, which the built-in
    SANE does not install: install the distribution's SANE package for them too, then replug

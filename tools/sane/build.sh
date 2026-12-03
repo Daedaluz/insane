@@ -7,7 +7,7 @@
 #   tools/sane/build.sh [SOURCE [BRANCH]]
 # SOURCE: a sane-backends git URL or local clone (default: the fork with the fixes).
 # Needs: a C/C++ compiler, autoconf, autoconf-archive, automake, libtool, gettext (autopoint),
-# pkg-config, libusb-1.0 (with headers).
+# pkg-config, Python 3, libusb-1.0 (with headers).
 set -eu
 src=${1:-https://gitlab.com/daedaluz/sane-backends.git}
 branch=${2:-genesys-opticfilm-8200i-gray-exposure}

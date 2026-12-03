@@ -9,7 +9,7 @@ url="https://github.com/Daedaluz/insane"
 license=('MIT OR Apache-2.0')
 depends=(glibc gcc-libs libglvnd libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi wayland
          vulkan-icd-loader libusb systemd-libs libxml2 libtiff libjpeg-turbo)
-makedepends=(rustup git autoconf autoconf-archive automake libtool gettext pkgconf)
+makedepends=(rustup git autoconf autoconf-archive automake libtool gettext pkgconf python)
 optdepends=('sane: udev rules that give USB access to the scanner, and the system SANE'
             'vulkan-driver: dust removal on the GPU'
             'xdg-desktop-portal: file dialogs')
