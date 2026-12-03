@@ -303,8 +303,8 @@ pub fn choice() -> Choice {
 pub const PACKAGED_SANE_DIR: &str = "/usr/lib/insane/sane";
 
 /// The built-in libsane: `$INSANE_SANE_DIR/lib/libsane.so.1`; else the user's own build under
-/// `~/.local/share/insane/sane` when there is one; else the packaged one in
-/// [`PACKAGED_SANE_DIR`].
+/// `~/.local/share/insane/sane` when there is one; else the one inside the AppImage
+/// (`$APPDIR/usr/lib/insane/sane`); else the packaged one in [`PACKAGED_SANE_DIR`].
 pub fn builtin_path() -> std::path::PathBuf {
     const LIB: &str = "lib/libsane.so.1";
     if let Some(d) = std::env::var_os("INSANE_SANE_DIR") {
@@ -315,8 +315,41 @@ pub fn builtin_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
         .join("insane/sane")
         .join(LIB);
+    let bundled = std::env::var_os("APPDIR").map(|d| std::path::PathBuf::from(d).join("usr/lib/insane/sane").join(LIB));
     let packaged = std::path::Path::new(PACKAGED_SANE_DIR).join(LIB);
-    if !own.exists() && packaged.exists() { packaged } else { own }
+    [Some(own.clone()), bundled, Some(packaged)].into_iter().flatten().find(|p| p.exists()).unwrap_or(own)
+}
+
+/// Points SANE at the built-in one's folders while it is in use, and back afterwards. Its
+/// dispatcher looks for its drivers in `LD_LIBRARY_PATH` before the folder compiled in, and its
+/// config in `SANE_CONFIG_DIR`, so the built-in SANE also works where it was moved (an AppImage
+/// mounts at a new path each run). Called with no session open, before `sane_init`.
+fn point_sane_at(which: Which) {
+    use std::ffi::OsString;
+    static ORIGINAL: std::sync::OnceLock<(Option<OsString>, Option<OsString>)> = std::sync::OnceLock::new();
+    let (config, libs) = ORIGINAL.get_or_init(|| (std::env::var_os("SANE_CONFIG_DIR"), std::env::var_os("LD_LIBRARY_PATH")));
+    // SAFETY: only here, under the SESSIONS lock; nothing else in this program changes these.
+    unsafe {
+        match which {
+            Which::Builtin => {
+                let dir = builtin_path().parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
+                std::env::set_var("SANE_CONFIG_DIR", dir.join("etc/sane.d"));
+                let mut paths = vec![dir.join("lib/sane")];
+                paths.extend(libs.iter().flat_map(std::env::split_paths));
+                if let Ok(v) = std::env::join_paths(paths) {
+                    std::env::set_var("LD_LIBRARY_PATH", v);
+                }
+            }
+            Which::System => {
+                for (name, v) in [("SANE_CONFIG_DIR", config), ("LD_LIBRARY_PATH", libs)] {
+                    match v {
+                        Some(v) => std::env::set_var(name, v),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether each library can be opened, and why not.
@@ -359,6 +392,7 @@ impl Sane {
         if st.0 == 0 {
             let (which, lib) = resolve(choice()).map_err(Error::Missing)?;
             ffi::CURRENT.store(lib as *const ffi::Lib as *mut ffi::Lib, Ordering::Release);
+            point_sane_at(which);
             st.1 = Some(which);
         }
         let mut version = 0;

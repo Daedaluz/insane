@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- inSANE: a slide in its mount, half dusty, half clean. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f8fcf"/>
+      <stop offset="1" stop-color="#9cc8ec"/>
+    </linearGradient>
+    <clipPath id="window"><rect x="58" y="72" width="140" height="104" rx="6"/></clipPath>
+  </defs>
+  <rect x="16" y="32" width="224" height="192" rx="22" fill="#f3f1ea"/>
+  <rect x="16" y="32" width="224" height="192" rx="22" fill="none" stroke="#c9c4b5" stroke-width="4"/>
+  <g clip-path="url(#window)">
+    <rect x="58" y="72" width="140" height="104" fill="url(#sky)"/>
+    <path d="M58 176 L58 150 Q90 128 122 146 Q150 160 176 138 Q188 128 198 134 L198 176 Z" fill="#3d6b3a"/>
+    <path d="M58 176 L58 162 Q100 150 140 164 Q170 172 198 160 L198 176 Z" fill="#2c5029"/>
+    <!-- Dust and a hair on the left half. -->
+    <g fill="#1d1d1d">
+      <circle cx="74" cy="90" r="3.2"/>
+      <circle cx="96" cy="108" r="2.2"/>
+      <circle cx="84" cy="128" r="2.8"/>
+      <circle cx="110" cy="86" r="1.8"/>
+      <circle cx="68" cy="112" r="1.6"/>
+    </g>
+    <path d="M88 96 q8 -10 14 -2 t12 4" fill="none" stroke="#1d1d1d" stroke-width="2" stroke-linecap="round"/>
+    <!-- The clean half, with the line where the fill has reached. -->
+    <rect x="128" y="72" width="70" height="104" fill="#ffffff" opacity="0.08"/>
+    <line x1="128" y1="72" x2="128" y2="176" stroke="#7cff6b" stroke-width="3"/>
+  </g>
+  <rect x="58" y="72" width="140" height="104" rx="6" fill="none" stroke="#8d8676" stroke-width="3"/>
+  <!-- A sparkle on the clean side. -->
+  <path d="M170 92 l4 10 l10 4 l-10 4 l-4 10 l-4 -10 l-10 -4 l10 -4 Z" fill="#ffffff"/>
+</svg>

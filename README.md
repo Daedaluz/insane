@@ -78,7 +78,8 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
   ([daedaluz/sane-backends, `genesys-opticfilm-8200i-gray-exposure`](https://gitlab.com/daedaluz/sane-backends/-/tree/genesys-opticfilm-8200i-gray-exposure)), into
   `~/.local/share/insane/sane`. Stock SANE scans the 8200i in colour and infrared; the fixes
   (the `exposure` option, infrared dark shading, gray scans) add inSANE's exposure setting
-  and a cleaner infrared. The scanner's USB permission still comes from SANE's udev rules.
+  and a cleaner infrared. The scanner's USB permission still comes from a udev rule: see
+  [Scanner access](#scanner-access-udev).
 - PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
   inSANE starts its own PhotoCraft (control port 7879) and reuses it while it runs.
 - For dust removal, LaMa: big-lama's weights (`big-lama.pt`, 206 MB, downloaded from the Dust tab
@@ -105,19 +106,65 @@ PhotoCraft 0.23 builds with.
 ## Packages
 
 The [releases](https://github.com/Daedaluz/insane/releases) have packages for Arch/CachyOS
-(`.pkg.tar.zst`), Debian 13 trixie and Ubuntu 26.04 resolute (`.deb`):
+(`.pkg.tar.zst`), Debian 13 trixie and Ubuntu 26.04 resolute (`.deb`), and an AppImage for
+other x86_64 Linux systems with glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Fedora, openSUSE
+and later):
 
 ```bash
 sudo pacman -U insane-0.1.0-1-x86_64.pkg.tar.zst          # Arch, CachyOS
 sudo apt install ./insane_0.1.0-1.deb13_amd64.deb          # Debian 13
 sudo apt install ./insane_0.1.0-1.ubuntu26.04_amd64.deb    # Ubuntu 26.04
+chmod +x inSANE-0.1.0-x86_64.AppImage && ./inSANE-0.1.0-x86_64.AppImage   # anything else
 ```
 
-They install `insane`, a desktop entry, and the built-in SANE with the 8200i fixes in
-`/usr/lib/insane/sane` (used unless you build your own into `~/.local/share/insane/sane`).
-The distribution's SANE package (`sane`, `libsane1`) is still wanted for the udev rules that let
-you open the scanner; PhotoCraft is installed separately. `packaging/build-packages.sh` builds
-all three into `dist/` (the `.deb`s in podman containers, so each links its own glibc).
+The packages install `insane`, a desktop entry, and the built-in SANE with the 8200i fixes in
+`/usr/lib/insane/sane` (used unless you build your own into `~/.local/share/insane/sane`). The
+AppImage carries the same SANE (and libusb) inside and uses it from wherever it is mounted; it
+needs FUSE (`libfuse2` or `fuse3`) to run, or `--appimage-extract-and-run`.
+
+The distribution's SANE package (`sane`, `libsane1`, `sane-backends`) is still wanted for the
+udev rules that let you open the scanner (or inSANE's own rule: see
+[Scanner access](#scanner-access-udev)); PhotoCraft is installed separately (its AppImage in
+`~/.local/bin` is found).
+
+Building them: `packaging/build-packages.sh` makes the Arch package and the `.deb`s in `dist/`
+(the `.deb`s in podman containers, so each links its own glibc); `packaging/appimage/build.sh`
+makes the AppImage in an Ubuntu 22.04 container, with
+[appimagetool](https://github.com/AppImage/appimagetool/releases) in `target/tools/appimagetool`
+(or `APPIMAGETOOL`).
+
+## Scanner access (udev)
+
+Opening the scanner over USB needs a udev rule that gives the logged-in user the device. SANE
+does not keep a ready rules file in its sources: `make` generates them (`tools/sane-desc -m udev`,
+plus a hwdb file) from the
+[backends' description files](https://gitlab.com/sane-project/backends/-/blob/master/doc/descriptions/genesys.desc),
+where the 8200i is `usbid "0x07b3" "0x130d"` (the 8200i SE `0x1825`). The generated rules
+mark it `libsane_matched=yes`, and systemd's `70-uaccess.rules` then grants the seat's user
+access. The distributions ship them in their SANE package, so the easy way is to install that:
+
+| System | Package | Rules |
+|---|---|---|
+| Arch, CachyOS | `sane` | `/usr/lib/udev/rules.d/65-sane.rules`, `hwdb.d/20-sane.hwdb` |
+| Debian, Ubuntu | `libsane1` | `/usr/lib/udev/rules.d/60-libsane1.rules` |
+| Fedora | `sane-backends` | `/usr/lib/udev/rules.d/65-sane-backends.rules`, `hwdb.d/20-sane-backends.hwdb` |
+| openSUSE | `sane-backends` | `/usr/lib/udev/rules.d/55-libsane.rules` |
+
+Without a SANE package (the AppImage on its own, say), install inSANE's own rule for the
+8200i and 8200i SE, [packaging/udev/60-insane-opticfilm.rules](packaging/udev/60-insane-opticfilm.rules),
+which does the same for just these two:
+
+```bash
+sudo tee /etc/udev/rules.d/60-insane-opticfilm.rules >/dev/null <<'RULES'
+ACTION=="remove", GOTO="insane_opticfilm_end"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="07b3", ATTR{idProduct}=="130d|1825", ENV{libsane_matched}="yes", TAG+="uaccess"
+LABEL="insane_opticfilm_end"
+RULES
+sudo udevadm control --reload
+```
+
+Then unplug and replug the scanner. `getfacl /dev/bus/usb/BUS/DEV` (from `lsusb`) should list
+your user with `rw`.
 
 ## Installing on another computer
 
@@ -142,9 +189,9 @@ Linux only for now (x86_64; SANE is loaded as `libsane.so.1`). From source:
      libusb`, on Debian/Ubuntu `build-essential autoconf autoconf-archive automake libtool gettext
      autopoint pkg-config python3 libusb-1.0-0-dev`.
 
-   Either way the scanner's USB permission comes from SANE's udev rules, which the built-in
-   SANE does not install: install the distribution's SANE package for them too, then replug
-   the scanner. `scanimage -L` (from that package) should list it.
+   Either way the scanner's USB permission comes from a udev rule, which the built-in SANE
+   does not install: see [Scanner access](#scanner-access-udev). `scanimage -L` (from the
+   distribution's SANE package) should then list the scanner.
 5. **Dust removal**: a Vulkan driver for the GPU (Mesa's RADV for AMD, or NVIDIA's driver);
    `vulkaninfo --summary` should show the card. Download the weights from the Dust tab. The
    first fills on a new machine are slower while the GPU kernels are tuned (then cached in
