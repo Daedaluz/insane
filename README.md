@@ -74,7 +74,8 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
 - SANE, for scanning; opened at run time, so without it inSANE still starts (saved scans,
   masks and dust removal work). Either the system's or inSANE's built-in one, chosen on the
   Scan tab while it runs (or `INSANE_SANE=auto|system|builtin`): `tools/sane/build.sh` builds
-  libsane with only the genesys backend, from the branch with the OpticFilm 8200i fixes, into
+  libsane with only the genesys backend, from the branch with the OpticFilm 8200i fixes
+  ([daedaluz/sane-backends, `genesys-opticfilm-8200i-gray-exposure`](https://gitlab.com/daedaluz/sane-backends/-/tree/genesys-opticfilm-8200i-gray-exposure)), into
   `~/.local/share/insane/sane`. Stock SANE scans the 8200i in colour and infrared; the fixes
   (the `exposure` option, infrared dark shading, gray scans) add inSANE's exposure setting
   and a cleaner infrared. The scanner's USB permission still comes from SANE's udev rules.
