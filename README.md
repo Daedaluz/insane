@@ -35,26 +35,28 @@ A crop of a 1800 dpi slide, at full size (made with
 
 **Original**: the colour scan, dust and all.
 
-![The original scan](screenshots/layers/original.jpg)
+![The original scan](case/signs/original.jpg)
 
 **Infrared**: film dyes are clear to infrared, so only dust, hairs and scratches block it. The
 picture that still shows through (the signs' letters) is taken out before the dust is judged.
 
-![The infrared pass](screenshots/layers/infrared.jpg)
+![The infrared pass](case/signs/infrared.jpg)
 
 **Dust score**: the saved `Dust score` channel, each dark speck in the infrared judged against
 the noise around it (brighter = surer). The sensitivity picks the cut.
 
-![The dust score](screenshots/layers/score.png)
+![The dust score](case/signs/score.png)
 
 **Automatic mask + original**: the mask built from the score at the default sensitivity (90),
 shown as the green mask layer over the scan.
 
-![The automatic mask over the original](screenshots/layers/mask.jpg)
+![The automatic mask over the original](case/signs/mask.jpg)
 
 **Result**: the mask filled by LaMa on the GPU.
 
-![The result after dust removal](screenshots/layers/result.jpg)
+![The result after dust removal](case/signs/result.jpg)
+
+More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
 
 ## Layout
 
