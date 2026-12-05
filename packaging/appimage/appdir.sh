@@ -16,6 +16,7 @@ rm -rf "$app"
 packaging/stage.sh "$app"
 # libusb for the built-in SANE, found next to it through RUNPATH.
 cp -L "$(ldconfig -p | sed -n 's|.*libusb-1.0.so.0 (libc6,x86-64) => ||p' | head -1)" "$app/usr/lib/libusb-1.0.so.0"
+install -Dm644 -t "$app/usr/share/licenses/insane/libusb" licenses/libusb/COPYING
 sane=$app/usr/lib/insane/sane/lib
 for f in "$sane"/libsane.so.1.* "$sane"/sane/*.so.1.*; do
     case $f in */lib/sane/*) patchelf --set-rpath '$ORIGIN/../../../..' "$f" ;; *) patchelf --set-rpath '$ORIGIN/../../..' "$f" ;; esac

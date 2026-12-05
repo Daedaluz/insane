@@ -2,11 +2,11 @@
 #   cd packaging/arch && makepkg -cf
 pkgname=insane
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Film scanning beside PhotoCraft for the Plustek OpticFilm 8200i: infrared dust masks and LaMa dust removal"
 arch=(x86_64)
 url="https://github.com/Daedaluz/insane"
-license=('MIT OR Apache-2.0')
+license=('MIT OR Apache-2.0' 'GPL-2.0-or-later')
 depends=(glibc gcc-libs libglvnd libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi wayland
          vulkan-icd-loader libusb systemd-libs libxml2 libtiff libjpeg-turbo)
 makedepends=(rustup git autoconf autoconf-archive automake libtool gettext pkgconf python)

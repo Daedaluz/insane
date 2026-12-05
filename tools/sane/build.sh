@@ -31,4 +31,7 @@ make -s -j"$(nproc)" -C backend
 make -s -C backend install DESTDIR="${DESTDIR:-}"
 mkdir -p "${DESTDIR:-}$prefix/etc/sane.d"
 printf 'genesys\n' > "${DESTDIR:-}$prefix/etc/sane.d/dll.conf"
+# Where it came from, for the licence (GPL-2.0-or-later): the source is that commit.
+printf 'sane-backends, built by inSANE (tools/sane/build.sh)\nsource: %s\nbranch: %s\ncommit: %s\n' \
+    "$src" "$branch" "$(git rev-parse HEAD)" > "${DESTDIR:-}$prefix/SOURCE"
 echo "built-in SANE ($branch): ${DESTDIR:-}$prefix/lib/libsane.so.1"

@@ -111,9 +111,9 @@ other x86_64 Linux systems with glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Fe
 and later):
 
 ```bash
-sudo pacman -U insane-0.1.0-1-x86_64.pkg.tar.zst          # Arch, CachyOS
-sudo apt install ./insane_0.1.0-1.deb13_amd64.deb          # Debian 13
-sudo apt install ./insane_0.1.0-1.ubuntu26.04_amd64.deb    # Ubuntu 26.04
+sudo pacman -U insane-0.1.0-2-x86_64.pkg.tar.zst          # Arch, CachyOS
+sudo apt install ./insane_0.1.0-2.deb13_amd64.deb          # Debian 13
+sudo apt install ./insane_0.1.0-2.ubuntu26.04_amd64.deb    # Ubuntu 26.04
 chmod +x inSANE-0.1.0-x86_64.AppImage && ./inSANE-0.1.0-x86_64.AppImage   # anything else
 ```
 
@@ -196,3 +196,10 @@ Linux only for now (x86_64; SANE is loaded as `libsane.so.1`). From source:
    `vulkaninfo --summary` should show the card. Download the weights from the Dust tab. The
    first fills on a new machine are slower while the GPU kernels are tuned (then cached in
    `~/.cache/cubecl`).
+
+## Licence
+
+MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The packages
+also carry the Rust crates compiled in, the built-in SANE (GPL-2.0-or-later with SANE's
+exception) and, in the AppImage, libusb (LGPL-2.1-or-later): their licences and sources are in
+[licenses/](licenses/README.md), and are installed in `/usr/share/licenses/insane`.
