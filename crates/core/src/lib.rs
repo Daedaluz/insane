@@ -6,4 +6,6 @@ pub mod exposure;
 pub mod frame;
 pub mod ops;
 pub mod pipeline;
+pub mod project;
+pub mod rescan;
 pub mod tiff;

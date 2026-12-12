@@ -19,7 +19,7 @@ fn main() -> Result<(), String> {
     let st = pc.run("document.inspect", json!({ "document": i }))?;
     println!("broken: target {} selection {}", st["channels"]["target"], st["hasSelection"]);
     let r = if a[2] == "infrared" { Reference::Infrared } else { Reference::Scan };
-    println!("notes: {:?}", pc.ready_to_paint(d, None, r, "Scan", "Dust removed")?);
+    println!("notes: {:?}", pc.ready_to_paint(d, None, r, None, "Scan", "Infrared", "Dust removed")?);
     let st = pc.run("document.inspect", json!({ "document": i }))?;
     println!("now: target {} selection {} active {}", st["channels"]["target"], st["hasSelection"], st["activeLayer"]);
     println!("layers: {:?}", pc.layers(d)?);

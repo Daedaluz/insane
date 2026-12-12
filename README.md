@@ -13,7 +13,8 @@ removal with LaMa, all handed to PhotoCraft over its control channel.
   area) from SANE; a quick low-resolution look for framing; colour + infrared passes; aligns the
   infrared to the colour (measured on a binned copy, an affine fit; checked speck by speck);
   turns and mirrors; writes a 16-bit TIFF with an `Infrared` extra channel, the profile and
-  channel names; opens it in PhotoCraft as the layer `Scan`. Also opens saved scans.
+  channel names. Each slide is a **project** (below): New scan makes one, Rescan adds another
+  pass to it, Open brings one back as it was left.
 - **Crop** — suggests the picture's frame (found in the infrared: the mount is black there) as a
   turnable box over the preview; applies it in PhotoCraft (all layers and channels).
 - **Mask** — a green mask layer in PhotoCraft whose layer mask is the dust found in the infrared,
@@ -24,9 +25,48 @@ removal with LaMa, all handed to PhotoCraft over its control channel.
   (`crates/core/src/detect.rs`); masks are made from it when a scan has it.
 - **Dust removal** — LaMa (on the GPU through Vulkan, or PyTorch) fills the combined masks (mask layers, channels, the selection) of the
   visible image or one layer, onto a new layer or merged into a chosen layer.
+- **Settings** — the projects folder and which SANE scans (the system's or the built-in one),
+  kept in `~/.config/insane/settings.json`.
 
-Large scans (7200 dpi) are turned, mirrored and cropped in their file rather than in PhotoCraft,
+Large scans (7200 dpi) are turned, mirrored and cropped in a file rather than in PhotoCraft,
 which does those on its main thread.
+
+## Projects
+
+A project is one slide, in a folder of its own in the projects folder (Settings; by default
+`~/Pictures/Scans`):
+
+```text
+scan-20261207-201550/
+  project.json                  the passes, the turns and crops made since, a history
+  prescan.tif                   the quick scan the slide was framed from
+  scan-20261207-201550.tif      pass 1, as scanned (never changed)
+  scan-20261207-201550-2.tif    pass 2, a rescan, as scanned
+  scan-20261207-201550.pcraft   the working document, PhotoCraft's own format
+```
+
+- **New scan** makes the folder, saves the pass and makes the document: the scan as the layer
+  `Scan` in a group "Pass 1 — 1800 dpi, 100%", its `Infrared` and `Dust score` as channels.
+- **Rescan** scans the slide again (another exposure, a higher resolution, after cleaning it) and
+  adds it as the next pass: developed as pass 1 was, put through the turns and crops made since,
+  lined up with the document (the infrared's alignment again, colour on colour: an affine fit
+  over a grid of areas) and added as its own group with its own `Infrared 2` and `Dust score 2`.
+  A slide that does not match is refused. Another resolution is scaled to the project's.
+- **Quick scan** is kept: the next scan saves it into its project as `prescan.tif`.
+- **Open** lists the projects, newest first, and opens the document as it was saved, with the
+  preview and the suggested crop. A TIFF from before projects can still be opened as it is, or
+  made a project (moved into a folder of its own as pass 1, its open document's layers kept).
+- **The passes stay apart.** The Mask and Dust tabs work on one pass (the one whose layer is
+  selected in PhotoCraft, or the one chosen): its mask is made from its own dust score, LaMa fills
+  only its own scan and earlier fills (other passes are left out even when visible), and the
+  result goes into its group, under its masks. Masks of another pass are refused. "The blend
+  (all visible)" on the Dust tab is for work on passes blended together, outside the groups.
+- **Saving**: inSANE saves the document after each of its own steps (a pass, a crop, a mask, a
+  fill); your own edits in PhotoCraft are saved with Ctrl+S there, into the project.
+
+PhotoCraft may write only inside the projects folder (inSANE's scratch files go to its hidden
+`.insane-tmp`). A PhotoCraft started for another folder (or by an older inSANE) has to be closed
+before inSANE can save there; inSANE says so.
 
 ## The layers, step by step
 
@@ -63,7 +103,7 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
 | Crate / plug-in | |
 |---|---|
 | `crates/app` | `insane`, the window (egui with craft-libs' app shell, PhotoCraft's look) |
-| `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks |
+| `crates/core` | develop (orientation, gamma), alignment, frame detection, TIFF read/write (craft-tiff), dust masks, projects (`project.json`) and placing rescans |
 | `crates/sane` | a small safe wrapper over libsane, loaded at run time: the system's or the built-in one (`tools/sane`) |
 | `crates/inpaint` | dust and object filling with LaMa on the GPU: big-lama in Burn (Vulkan, f16), its TorchScript weights read and downloaded, tiles, objects |
 | `crates/photocraft` | PhotoCraft's control channel (craft-automation's client): documents, layers, masks, fills |
@@ -73,7 +113,7 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
 
 - SANE, for scanning; opened at run time, so without it inSANE still starts (saved scans,
   masks and dust removal work). Either the system's or inSANE's built-in one, chosen on the
-  Scan tab while it runs (or `INSANE_SANE=auto|system|builtin`): `tools/sane/build.sh` builds
+  Settings tab (or `INSANE_SANE=auto|system|builtin`): `tools/sane/build.sh` builds
   libsane with only the genesys backend, from the branch with the OpticFilm 8200i fixes
   ([daedaluz/sane-backends, `genesys-opticfilm-8200i-gray-exposure`](https://gitlab.com/daedaluz/sane-backends/-/tree/genesys-opticfilm-8200i-gray-exposure)), into
   `~/.local/share/insane/sane`. Stock SANE scans the 8200i in colour and infrared; the fixes
@@ -96,7 +136,7 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
 
 ```bash
 ./build.sh                      # the plug-in (wasm), then the app
-target/release/insane [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
+target/release/insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif]
 cargo test --release
 ```
 

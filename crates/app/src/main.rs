@@ -2,6 +2,7 @@
 //! writes a 16-bit RGBI TIFF with the film profile, removes dust with LaMa and hands the result to
 //! PhotoCraft. Built on craft-libs' app shell, so it looks like PhotoCraft.
 
+mod config;
 mod crop_ui;
 mod icons;
 mod job;
@@ -19,6 +20,7 @@ use egui::{Context, TextureHandle, Ui};
 
 use crop_ui::CropEdit;
 use insane_core::frame::Frame;
+use insane_core::project::{self, Project, Saved};
 use job::{Msg, Settings};
 
 fn home() -> PathBuf {
@@ -69,6 +71,17 @@ enum Tab {
     Scan,
     Mask,
     Dust,
+    Settings,
+}
+
+/// Which pass of a project's document the Mask and Dust tabs work on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PassChoice {
+    /// The pass of the layer selected in PhotoCraft (else the top pass).
+    Auto,
+    Pass(u32),
+    /// Not a pass: the passes blended, everything visible (the Dust tab only).
+    Blend,
 }
 
 struct App {
@@ -96,8 +109,16 @@ struct App {
     /// The last scan's size in its current orientation (pixels), and the crop box being edited.
     full: Option<(usize, usize)>,
     crop: Option<CropEdit>,
-    /// The saved scan chosen in Open.
-    open_path: Option<PathBuf>,
+    /// The project or loose scan chosen in Open.
+    open_choice: Option<Saved>,
+    /// The current project (its folder and project.json as last read).
+    project: Option<(PathBuf, Project)>,
+    /// A quick scan held for the next scan's project.
+    prescan: Option<job::HeldPrescan>,
+    pass_choice: PassChoice,
+    /// The saved settings, and the Settings tab's folder field.
+    config: config::Config,
+    folder_edit: String,
     /// The last scan's document in PhotoCraft and its resolution.
     last_doc: Option<String>,
     last_dpi: Option<u32>,
@@ -139,6 +160,9 @@ struct App {
 
 impl App {
     fn new(ctx: &Context) -> Self {
+        let config = config::Config::load();
+        let folder = config.projects_folder();
+        insane_photocraft::set_work_folder(folder.clone());
         let profiles = profiles();
         let profile_ix = profiles.iter().position(|(l, _)| l.starts_with("Slide film"));
         let (side_tx, side_rx) = channel();
@@ -159,7 +183,7 @@ impl App {
                 picture_out: true,
                 profile: profile_ix.map(|i| profiles[i].1.clone()),
                 orientation: Default::default(),
-                folder: home().join("Pictures/Scans"),
+                folder: folder.clone(),
                 name: next_name(),
                 device: None,
                 sensitivity: 90.0,
@@ -175,7 +199,12 @@ impl App {
             preview_src: None,
             full: None,
             crop: None,
-            open_path: None,
+            open_choice: None,
+            project: None,
+            prescan: None,
+            pass_choice: PassChoice::Auto,
+            folder_edit: folder.display().to_string(),
+            config,
             last_doc: None,
             last_dpi: None,
             side: (side_tx, side_rx),
@@ -200,7 +229,17 @@ impl App {
         }
     }
 
-    fn start(&mut self) {
+    /// Scans: into a new project (`rescan` false) or as another pass of the current one.
+    fn start(&mut self, rescan: bool) {
+        let target = if rescan {
+            let Some((dir, _)) = &self.project else {
+                self.log.push("Open a project to rescan into".into());
+                return;
+            };
+            job::ScanTarget::Rescan { dir: dir.clone() }
+        } else {
+            job::ScanTarget::New { name: self.settings.name.trim().to_string() }
+        };
         self.quick = false;
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
@@ -208,8 +247,86 @@ impl App {
         self.settings.profile = self.profile_ix.map(|i| self.profiles[i].1.clone());
         self.log.clear();
         self.progress = 0.0;
-        job::spawn(self.settings.clone(), cancel.clone(), tx, move || ctx.request_repaint());
+        self.removing = rescan; // a rescan keeps the next project's name
+        job::spawn(self.settings.clone(), target, self.prescan.clone(), cancel.clone(), tx, move || ctx.request_repaint());
         self.running = Some((cancel, rx));
+    }
+
+    /// The pass the Mask and Dust tabs work on: in the current project's document, the chosen
+    /// one, or the one holding the layer selected in PhotoCraft, or the top one.
+    fn current_pass(&self) -> Option<job::PassCtx> {
+        let (dir, p) = self.project.as_ref()?;
+        let src = self.sources.as_ref()?;
+        if src.document != p.document() {
+            return None;
+        }
+        let n = match self.pass_choice {
+            PassChoice::Blend => return None,
+            PassChoice::Pass(n) => n,
+            PassChoice::Auto => self.selected_pass().or_else(|| self.top_pass())?,
+        };
+        job::pass_ctx(dir, p, n)
+    }
+
+    /// The pass whose group holds the layer selected in PhotoCraft.
+    fn selected_pass(&self) -> Option<u32> {
+        let (_, p) = self.project.as_ref()?;
+        let src = self.sources.as_ref()?;
+        let mut at = src.layers.iter().find(|l| l.selected)?.clone();
+        loop {
+            if let Some(pass) = insane_photocraft::PhotoCraft::id_of(&at.id).and_then(|id| p.pass_of_group(id)) {
+                return Some(pass.number);
+            }
+            let parent = at.parent.clone()?;
+            at = src.layers.iter().find(|l| l.id == parent)?.clone();
+        }
+    }
+
+    /// The pass whose group is highest in the document.
+    fn top_pass(&self) -> Option<u32> {
+        let (_, p) = self.project.as_ref()?;
+        let src = self.sources.as_ref()?;
+        src.layers.iter().filter(|l| l.group).find_map(|l| insane_photocraft::PhotoCraft::id_of(&l.id).and_then(|id| p.pass_of_group(id)).map(|q| q.number))
+    }
+
+    /// Whether the active document is the current project's.
+    fn in_project_document(&self) -> bool {
+        matches!((&self.project, &self.sources), (Some((_, p)), Some(src)) if src.document == p.document())
+    }
+
+    /// The Pass choice (shown when the active document is the current project's).
+    fn pass_picker(&mut self, ui: &mut Ui, allow_blend: bool) {
+        if !self.in_project_document() {
+            return;
+        }
+        let Some((_, p)) = self.project.clone() else { return };
+        if !allow_blend && self.pass_choice == PassChoice::Blend {
+            self.pass_choice = PassChoice::Auto;
+        }
+        let now = self.current_pass().map(|c| c.number);
+        let label = |c: PassChoice| match c {
+            PassChoice::Auto => match now {
+                Some(n) => format!("Pass {n} (the selected layer's)"),
+                None => "The selected layer's".into(),
+            },
+            PassChoice::Pass(n) => p.pass(n).map(|q| q.label()).unwrap_or_else(|| format!("Pass {n}")),
+            PassChoice::Blend => "The blend (all visible)".into(),
+        };
+        ui.horizontal(|ui| {
+            ui.label("Pass");
+            egui::ComboBox::from_id_salt(if allow_blend { "pass-dust" } else { "pass-mask" }).selected_text(label(self.pass_choice)).width(250.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.pass_choice, PassChoice::Auto, label(PassChoice::Auto))
+                    .on_hover_text("Follows the layer selected in PhotoCraft's Layers panel");
+                for q in &p.passes {
+                    ui.selectable_value(&mut self.pass_choice, PassChoice::Pass(q.number), q.label());
+                }
+                if allow_blend {
+                    ui.selectable_value(&mut self.pass_choice, PassChoice::Blend, label(PassChoice::Blend))
+                        .on_hover_text("Not one pass: what is visible, with masks made outside the pass groups. The result goes at the top, outside the groups");
+                }
+            });
+        });
+        ui.add_space(4.0);
     }
 
     /// Reads what the chosen scanner can do (opens it briefly; only while nothing runs).
@@ -239,7 +356,8 @@ impl App {
         self.running = Some((cancel, rx));
     }
 
-    fn start_open(&mut self, path: PathBuf) {
+    /// Opens a project or a loose scan (`adopt`: a loose scan made a project first).
+    fn start_open(&mut self, what: Saved, adopt: bool) {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         self.settings.profile = self.profile_ix.map(|i| self.profiles[i].1.clone());
@@ -247,49 +365,76 @@ impl App {
         self.progress = 0.0;
         self.removing = true; // keeps the next scan's name
         self.quick = false;
-        job::spawn_open(path, self.settings.clone(), tx, move || ctx.request_repaint());
+        let repaint = move || ctx.request_repaint();
+        match what {
+            Saved::Project(dir) => job::spawn_open_project(dir, self.settings.clone(), tx, repaint),
+            Saved::LooseScan(path) if adopt => job::spawn_adopt(path, self.settings.clone(), tx, repaint),
+            Saved::LooseScan(path) => {
+                // Not a project: the tabs work on the whole document.
+                self.project = None;
+                job::spawn_open(path, self.settings.clone(), tx, repaint)
+            }
+        }
         self.running = Some((Arc::new(AtomicBool::new(false)), rx));
     }
 
-    /// Open: a saved scan from the scan folder, instead of scanning again.
+    /// Open: a project (or a loose scan from before projects) from the projects folder.
     fn open_controls(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
         ui.heading("Open");
+        let saved = project::list(&self.settings.folder);
         ui.horizontal(|ui| {
             let text = self
-                .open_path
+                .open_choice
                 .as_ref()
-                .and_then(|p| p.file_name())
+                .and_then(|c| c.path().file_name())
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Choose a saved scan…".into());
+                .unwrap_or_else(|| "Choose a project…".into());
             egui::ComboBox::from_id_salt("open-scan").selected_text(text).width(250.0).show_ui(ui, |ui| {
-                let scans = job::list_scans(&self.settings.folder);
-                if scans.is_empty() {
-                    ui.label(format!("No TIFFs in {}", self.settings.folder.display()));
+                if saved.is_empty() {
+                    ui.label(format!("No projects in {}", self.settings.folder.display()));
                 }
-                for (p, t) in scans {
+                for (item, t) in &saved {
                     let age = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
                     let when = match age {
                         a if a < 3600 => format!("{} min ago", a / 60),
                         a if a < 86400 => format!("{} h ago", a / 3600),
                         a => format!("{} days ago", a / 86400),
                     };
-                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    ui.selectable_value(&mut self.open_path, Some(p.clone()), format!("{name}   ({when})"));
+                    let name = item.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let label = match item {
+                        Saved::Project(_) => format!("{name}   ({when})"),
+                        Saved::LooseScan(_) => format!("{name}   (a scan, not a project; {when})"),
+                    };
+                    ui.selectable_value(&mut self.open_choice, Some(item.clone()), label);
                 }
             });
-            let can = !busy && self.open_path.as_ref().is_some_and(|p| p.is_file());
-            if ui
-                .add_enabled(can, egui::Button::new("Open"))
-                .on_hover_text("Loads the scan into the preview (with the suggested crop), opens it in PhotoCraft and adds a Dust mask layer if it has none")
-                .clicked()
-            {
-                if let Some(p) = self.open_path.clone() {
-                    self.start_open(p);
+            let choice = self.open_choice.clone().filter(|c| c.path().exists());
+            match &choice {
+                Some(Saved::LooseScan(_)) => {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Make it a project"))
+                        .on_hover_text("Moves the scan into a folder of its own as pass 1 and saves its document there (with its layers, if it is open in PhotoCraft), so it can be reopened as it was left and rescanned into")
+                        .clicked()
+                    {
+                        self.start_open(choice.clone().unwrap(), true);
+                    }
+                    if ui.add_enabled(!busy, egui::Button::new("Open")).on_hover_text("Opens the scan as it is, outside any project (nothing is saved for you)").clicked() {
+                        self.start_open(choice.clone().unwrap(), false);
+                    }
+                }
+                _ => {
+                    if ui
+                        .add_enabled(!busy && choice.is_some(), egui::Button::new("Open"))
+                        .on_hover_text("Opens the project's document in PhotoCraft as it was saved, and its preview with the suggested crop")
+                        .clicked()
+                    {
+                        self.start_open(choice.clone().unwrap(), false);
+                    }
                 }
             }
         });
-        ui.label(egui::RichText::new(format!("From the scan folder, {}", self.settings.folder.display())).small());
+        ui.label(egui::RichText::new(format!("From the projects folder, {} (Settings)", self.settings.folder.display())).small());
         ui.add_space(12.0);
     }
 
@@ -302,7 +447,27 @@ impl App {
             self.log.push("Tick at least one mask".into());
             return;
         }
-        let fill = job::Fill { document: src.document.clone(), base: self.fill_base.clone(), masks: self.fill_masks.clone(), into: self.fill_into.clone(), name: self.fill_name.clone() };
+        let pass = self.current_pass();
+        let base = match &pass {
+            Some(p) => job::Base::Layers(self.pass_base(p)),
+            None => self.fill_base.clone(),
+        };
+        if let Some(p) = &pass {
+            // Only this pass's masks (and the selection and hand-made channels).
+            let foreign: Vec<String> = self
+                .fill_masks
+                .iter()
+                .filter_map(|m| match m {
+                    job::MaskSource::LayerMask(id) => src.layers.iter().find(|l| &l.id == id).filter(|l| !self.layer_in(l, &p.group)).map(|l| l.name.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !foreign.is_empty() {
+                self.log.push(format!("Not removed: {} {} not in pass {}. Choose that pass, or this pass's own masks", foreign.join(", "), if foreign.len() == 1 { "is" } else { "are" }, p.number));
+                return;
+            }
+        }
+        let fill = job::Fill { document: src.document.clone(), base, masks: self.fill_masks.clone(), into: self.fill_into.clone(), name: self.fill_name.clone(), pass };
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         self.log.clear();
@@ -359,6 +524,12 @@ impl App {
                 Msg::Cropped => {
                     self.crop = None;
                     self.log.push("The preview still shows the whole scan; the crop is in PhotoCraft".into());
+                }
+                Msg::Project(dir, p) => self.set_project(dir, p),
+                Msg::Opened { name, dpi } => {
+                    self.last_doc = Some(name);
+                    self.last_dpi = Some(dpi);
+                    self.sources_at = None;
                 }
                 Msg::RemaskDone(made) => {
                     self.remask_busy = false;
@@ -418,9 +589,17 @@ impl App {
                 }
                 Msg::Exposure { check, at, suggested } => self.exposure_check = Some((check, at, suggested)),
                 Msg::Cropped => {}
+                Msg::Project(dir, p) => self.set_project(dir, p),
+                Msg::Prescan(h) => {
+                    // The one held before is replaced (it is only in the scratch folder).
+                    if let Some(old) = self.prescan.replace(h) {
+                        let _ = std::fs::remove_file(old.file);
+                    }
+                }
+                Msg::PrescanKept => self.prescan = None,
                 Msg::Sources(..) | Msg::SourcesUnchanged | Msg::Devices(_) | Msg::Caps(_) => {}
                 Msg::QuickDone => {
-                    self.stage = "Quick scan done (not saved)".into();
+                    self.stage = "Quick scan done (kept for the next scan's project)".into();
                     finished = true;
                 }
                 Msg::Done(p) => {
@@ -446,6 +625,49 @@ impl App {
         }
     }
 
+    /// A project became current (or changed): its turn and resolution for the next scans.
+    fn set_project(&mut self, dir: PathBuf, p: Project) {
+        let new = self.project.as_ref().is_none_or(|(d, _)| d != &dir);
+        if new {
+            self.settings.orientation = p.orientation();
+            if let Some(f) = p.passes.first() {
+                self.settings.dpi = f.dpi;
+            }
+            self.pass_choice = PassChoice::Auto;
+        }
+        self.project = Some((dir, p));
+    }
+
+    /// Whether the layer `l` is inside the group `group` (at any depth).
+    fn layer_in(&self, l: &insane_photocraft::LayerInfo, group: &serde_json::Value) -> bool {
+        let Some(src) = &self.sources else { return false };
+        let mut parent = l.parent.clone();
+        while let Some(p) = parent {
+            if &p == group {
+                return true;
+            }
+            parent = src.layers.iter().find(|x| x.id == p).and_then(|x| x.parent.clone());
+        }
+        false
+    }
+
+    /// What a pass's dust is filled in: its scan and its fill results (its pixel layers, not the
+    /// green masks or the infrared view).
+    fn pass_base(&self, p: &job::PassCtx) -> Vec<serde_json::Value> {
+        let Some(src) = &self.sources else { return Vec::new() };
+        src.layers
+            .iter()
+            .filter(|l| l.pixels && !l.is_mask_layer() && !insane_photocraft::is_view_layer(&l.name) && self.layer_in(l, &p.group))
+            .map(|l| l.id.clone())
+            .collect()
+    }
+
+    /// The current project's folder when the document worked on is its document.
+    fn project_dir_for(&self, doc: Option<&String>) -> Option<PathBuf> {
+        let (dir, p) = self.project.as_ref()?;
+        (doc.is_none_or(|d| *d == p.document())).then(|| dir.clone())
+    }
+
     /// Uploads the preview.
     fn refresh_preview(&mut self) {
         let Some((w, h, rgba)) = &self.preview_src else { return };
@@ -455,12 +677,30 @@ impl App {
 
     /// The layer a rebuild goes into (None: a new one), from the choice and the document.
     fn remask_layer(&self) -> Option<serde_json::Value> {
-        let layers = self.sources.as_ref().map(|s| s.layers.clone()).unwrap_or_default();
+        let layers = self.mask_layers();
         match &self.remask_target {
             RemaskTarget::New => None,
             RemaskTarget::Layer(id) => layers.iter().find(|l| &l.id == id).map(|l| l.id.clone()),
             RemaskTarget::Auto => layers.iter().find(|l| l.name == job::MASK_LAYER).map(|l| l.id.clone()),
         }
+    }
+
+    /// The green mask layers the Mask tab offers: the current pass's, or all of them outside a
+    /// project.
+    fn mask_layers(&self) -> Vec<insane_photocraft::LayerInfo> {
+        let Some(src) = &self.sources else { return Vec::new() };
+        let pass = self.current_pass();
+        src.layers.iter().filter(|l| l.is_mask_layer() && pass.as_ref().is_none_or(|p| self.layer_in(l, &p.group))).cloned().collect()
+    }
+
+    /// The infrared channel the Mask tab works with: the current pass's, else "Infrared".
+    fn infrared_channel(&self) -> Option<String> {
+        let src = self.sources.as_ref()?;
+        let name = match self.current_pass() {
+            Some(p) => p.infrared?,
+            None => "Infrared".to_string(),
+        };
+        src.channels.contains(&name).then_some(name)
     }
 
     fn remask_label(&self) -> String {
@@ -480,11 +720,7 @@ impl App {
         egui::Grid::new("mask-into").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Into");
             let current = self.remask_label();
-            let layers: Vec<(serde_json::Value, String)> = self
-                .sources
-                .as_ref()
-                .map(|s| s.layers.iter().filter(|l| l.is_mask_layer()).map(|l| (l.id.clone(), l.name.clone())).collect())
-                .unwrap_or_default();
+            let layers: Vec<(serde_json::Value, String)> = self.mask_layers().into_iter().map(|l| (l.id, l.name)).collect();
             egui::ComboBox::from_id_salt("remask-into").selected_text(current).width(240.0).show_ui(ui, |ui| {
                 for (id, name) in layers {
                     ui.selectable_value(&mut self.remask_target, RemaskTarget::Layer(id), format!("{name} (its mask)"));
@@ -514,7 +750,7 @@ impl App {
             if let Some(doc) = doc {
                 self.remask_busy = true;
                 let ctx = self.ctx.clone();
-                job::spawn_empty_mask(doc, self.remask_layer(), self.mask_name.clone(), self.side.0.clone(), move || ctx.request_repaint());
+                job::spawn_empty_mask(doc, self.remask_layer(), self.mask_name.clone(), self.current_pass(), self.side.0.clone(), move || ctx.request_repaint());
             }
         }
     }
@@ -522,13 +758,16 @@ impl App {
     /// The dust mask from the infrared: sensitivity with Build from IR, only inside the
     /// selection, the infrared view. Only with an infrared scan.
     fn infrared_controls(&mut self, ui: &mut Ui, busy: bool) {
-        let has_ir = self.sources.as_ref().is_some_and(|s| s.channels.iter().any(|c| c == "Infrared"));
+        let has_ir = self.infrared_channel().is_some();
         if !has_ir {
             ui.label(
                 egui::RichText::new(if self.sources.is_some() {
-                    "This document has no Infrared channel (scanned without infrared): paint the mask by hand."
+                    match self.current_pass() {
+                        Some(p) => format!("Pass {} has no infrared (scanned without it): paint the mask by hand.", p.number),
+                        None => "This document has no Infrared channel (scanned without infrared): paint the mask by hand.".to_string(),
+                    }
                 } else {
-                    "Open a scan with infrared in PhotoCraft."
+                    "Open a scan with infrared in PhotoCraft.".to_string()
                 })
                 .small()
                 .italics(),
@@ -556,7 +795,7 @@ impl App {
         {
             let ctx = self.ctx.clone();
             if let Some(src) = &self.sources {
-                job::spawn_show_infrared(src.document.clone(), self.remask_layer(), self.show_infrared, self.side.0.clone(), move || ctx.request_repaint());
+                job::spawn_show_infrared(src.document.clone(), self.remask_layer(), self.show_infrared, self.current_pass(), self.side.0.clone(), move || ctx.request_repaint());
             }
         }
     }
@@ -600,6 +839,7 @@ impl App {
     fn base_label(&self, b: &job::Base) -> String {
         match b {
             job::Base::Merged => "Everything visible".into(),
+            job::Base::Layers(_) => "The pass".into(),
             job::Base::Layer(id) => self
                 .sources
                 .as_ref()
@@ -678,17 +918,52 @@ impl App {
             return;
         };
         ui.label(egui::RichText::new(format!("In \"{}\"", src.document)).small());
+        self.pass_picker(ui, true);
+        let pass = self.current_pass();
+        let in_groups = self.in_project_document();
+        let pass_groups: Vec<serde_json::Value> = match &self.project {
+            Some((_, p)) if in_groups => p.passes.iter().filter_map(|q| q.group).map(|g| serde_json::json!(g)).collect(),
+            _ => Vec::new(),
+        };
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Final mask").strong());
-        ui.label(egui::RichText::new("Tick the masks to fill; ticked ones are combined.").small());
+        ui.label(
+            egui::RichText::new(match &pass {
+                Some(p) => format!("Pass {}'s masks, the selection and hand-made channels. Ticked ones are combined.", p.number),
+                None if in_groups => "Masks made outside the pass groups, the selection and hand-made channels. Ticked ones are combined.".into(),
+                None => "Tick the masks to fill; ticked ones are combined.".to_string(),
+            })
+            .small(),
+        );
         let mut options: Vec<(job::MaskSource, String)> = src
             .layers
             .iter()
-            .filter(|l| l.has_mask)
+            .filter(|l| l.has_mask && !l.group)
+            .filter(|l| match &pass {
+                Some(p) => self.layer_in(l, &p.group),
+                None => !pass_groups.iter().any(|g| self.layer_in(l, g)),
+            })
             .map(|l| (job::MaskSource::LayerMask(l.id.clone()), format!("{} (layer mask)", l.name)))
             .collect();
-        options.extend(src.channels.iter().filter(|c| *c != "Infrared" && *c != job::DUST_SCORE).map(|c| (job::MaskSource::Channel(c.clone()), format!("Channel: {c}"))));
+        // The passes' infrared and dust score are data, not masks.
+        let data = |c: &str| c == "Infrared" || c == job::DUST_SCORE || c.starts_with("Infrared ") || c.starts_with("Dust score ");
+        options.extend(src.channels.iter().filter(|c| !data(c)).map(|c| (job::MaskSource::Channel(c.clone()), format!("Channel: {c}"))));
         options.push((job::MaskSource::Selection, if src.has_selection { "The selection".into() } else { "The selection (none now)".into() }));
+        // What is not offered here (another pass's masks, after the pass changed) is not ticked;
+        // with nothing ticked, this pass's Dust mask is.
+        self.fill_masks.retain(|m| options.iter().any(|(o, _)| o == m));
+        if self.fill_masks.is_empty() {
+            if let Some(l) = src.layers.iter().find(|l| {
+                l.name == job::MASK_LAYER
+                    && l.has_mask
+                    && match &pass {
+                        Some(p) => self.layer_in(l, &p.group),
+                        None => !pass_groups.iter().any(|g| self.layer_in(l, g)),
+                    }
+            }) {
+                self.fill_masks.push(job::MaskSource::LayerMask(l.id.clone()));
+            }
+        }
         for (m, label) in options {
             let mut on = self.fill_masks.contains(&m);
             if ui.checkbox(&mut on, label).changed() {
@@ -703,19 +978,33 @@ impl App {
         let pixel_layers: Vec<(serde_json::Value, String)> = src
             .layers
             .iter()
-            .filter(|l| l.pixels && !l.is_mask_layer() && l.name != insane_photocraft::INFRARED_VIEW)
+            .filter(|l| l.pixels && !l.is_mask_layer() && !insane_photocraft::is_view_layer(&l.name))
+            .filter(|l| match &pass {
+                Some(p) => self.layer_in(l, &p.group),
+                None => true,
+            })
             .map(|l| (l.id.clone(), l.name.clone()))
             .collect();
+        if self.fill_into.as_ref().is_some_and(|t| !pixel_layers.iter().any(|l| &l.0 == t)) {
+            self.fill_into = None;
+        }
         egui::Grid::new("fill").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Image to fill");
-            let current = self.base_label(&self.fill_base);
-            egui::ComboBox::from_id_salt("fill-base").selected_text(current).width(220.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.fill_base, job::Base::Merged, "Everything visible")
-                    .on_hover_text("What you see, without the green mask layers and the infrared view");
-                for (id, name) in &pixel_layers {
-                    ui.selectable_value(&mut self.fill_base, job::Base::Layer(id.clone()), format!("Layer: {name}"));
+            match &pass {
+                Some(p) => {
+                    ui.label(format!("Pass {}: its scan and its fills", p.number)).on_hover_text("Only this pass's own pixels: other passes and layers outside its group are left out, even when visible");
                 }
-            });
+                None => {
+                    let current = self.base_label(&self.fill_base);
+                    egui::ComboBox::from_id_salt("fill-base").selected_text(current).width(220.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.fill_base, job::Base::Merged, if in_groups { "The blend (all visible)" } else { "Everything visible" })
+                            .on_hover_text("What you see, without the green mask layers and the infrared view");
+                        for (id, name) in &pixel_layers {
+                            ui.selectable_value(&mut self.fill_base, job::Base::Layer(id.clone()), format!("Layer: {name}"));
+                        }
+                    });
+                }
+            }
             ui.end_row();
             ui.label("Apply to");
             let current = match &self.fill_into {
@@ -723,7 +1012,10 @@ impl App {
                 Some(id) => pixel_layers.iter().find(|l| &l.0 == id).map(|l| format!("Layer: {}", l.1)).unwrap_or_else(|| "A new layer".into()),
             };
             egui::ComboBox::from_id_salt("fill-into").selected_text(current).width(220.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.fill_into, None, "A new layer").on_hover_text("Named below; hide it to compare");
+                ui.selectable_value(&mut self.fill_into, None, "A new layer").on_hover_text(match &pass {
+                    Some(p) => format!("In pass {}'s group, above its fills and under its masks. Named below; hide it to compare", p.number),
+                    None => "Named below; hide it to compare".to_string(),
+                });
                 for (id, name) in &pixel_layers {
                     ui.selectable_value(&mut self.fill_into, Some(id.clone()), format!("Layer: {name}"))
                         .on_hover_text("Merged into this layer, inside the mask only (one undo step in PhotoCraft)");
@@ -794,7 +1086,8 @@ impl App {
                 {
                     let ctx = self.ctx.clone();
                     let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-                    job::spawn_geometry(self.last_doc.clone(), insane_core::tiff::Geometry::Crop(f), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+                    let dir = self.project_dir_for(self.last_doc.as_ref());
+                    job::spawn_geometry(self.last_doc.clone(), dir, insane_core::tiff::Geometry::Crop(f), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
                 }
             }
             None => {
@@ -818,8 +1111,11 @@ impl App {
             self.log.push("Open a scan in PhotoCraft first".into());
             return;
         };
-        if !src.channels.iter().any(|c| c == "Infrared") {
-            self.log.push(format!("\"{}\" has no Infrared channel to find dust in", src.document));
+        if self.infrared_channel().is_none() {
+            self.log.push(match self.current_pass() {
+                Some(p) => format!("Pass {} has no infrared to find dust in", p.number),
+                None => format!("\"{}\" has no Infrared channel to find dust in", src.document),
+            });
             return;
         }
         let target = self.remask_layer();
@@ -831,7 +1127,8 @@ impl App {
         self.remask_busy = true;
         let ctx = self.ctx.clone();
         let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-        job::spawn_remask(src.document.clone(), target, self.mask_name.clone(), within, sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+        let pass = self.current_pass();
+        job::spawn_remask(src.document.clone(), target, self.mask_name.clone(), within, sensitivity, dpi, pass, self.side.0.clone(), move || ctx.request_repaint());
     }
 
     /// Turns the next scans, the preview and the last scan's document in PhotoCraft.
@@ -852,7 +1149,8 @@ impl App {
         }
         let ctx = self.ctx.clone();
         let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-        job::spawn_geometry(self.last_doc.clone(), insane_core::tiff::Geometry::Rotate(quarters), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+        let dir = self.project_dir_for(self.last_doc.as_ref());
+        job::spawn_geometry(self.last_doc.clone(), dir, insane_core::tiff::Geometry::Rotate(quarters), self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
     }
 
     /// Mirrors the next scans, the preview, the crop box and the last scan's document.
@@ -871,7 +1169,8 @@ impl App {
         }
         let ctx = self.ctx.clone();
         let dpi = self.last_dpi.unwrap_or(self.settings.dpi);
-        job::spawn_geometry(self.last_doc.clone(), insane_core::tiff::Geometry::Flip { horizontal }, self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
+        let dir = self.project_dir_for(self.last_doc.as_ref());
+        job::spawn_geometry(self.last_doc.clone(), dir, insane_core::tiff::Geometry::Flip { horizontal }, self.settings.sensitivity, dpi, self.side.0.clone(), move || ctx.request_repaint());
     }
 
     fn controls(&mut self, ui: &mut Ui) {
@@ -879,12 +1178,14 @@ impl App {
             ui.selectable_value(&mut self.tab, Tab::Scan, "Scan");
             ui.selectable_value(&mut self.tab, Tab::Mask, "Mask");
             ui.selectable_value(&mut self.tab, Tab::Dust, "Dust removal");
+            ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
         });
         ui.separator();
         match self.tab {
             Tab::Scan => self.scan_tab(ui),
             Tab::Mask => self.mask_tab(ui),
             Tab::Dust => self.dust_tab(ui),
+            Tab::Settings => self.settings_tab(ui),
         }
         ui.add_space(12.0);
         ui.separator();
@@ -943,15 +1244,31 @@ impl App {
         }
     }
 
+    /// The current project, in one line.
+    fn project_line(&self, ui: &mut Ui) {
+        let text = match &self.project {
+            Some((_, p)) => format!(
+                "Project: {} — {} pass{}{}",
+                p.name,
+                p.passes.len(),
+                if p.passes.len() == 1 { "" } else { "es" },
+                if p.prescan.is_some() { ", with its prescan" } else { "" }
+            ),
+            None => "No project open: New scan makes one".into(),
+        };
+        ui.label(egui::RichText::new(text).strong());
+    }
+
     fn scan_tab(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
-        self.sane_picker(ui, busy);
+        self.project_line(ui);
+        ui.add_space(6.0);
         if let Err(e) = insane_sane::available() {
             ui.label(egui::RichText::new("No SANE to scan with, so scanning is off.").strong());
             ui.label(
                 egui::RichText::new(format!(
-                    "Install SANE (the sane package), or build inSANE's own with tools/sane/build.sh, and choose it above. \
-                     Saved scans open as usual, and masks and dust removal work. ({e})"
+                    "Install SANE (the sane package), or build inSANE's own with tools/sane/build.sh, and choose it in Settings. \
+                     Projects and saved scans open as usual, and masks and dust removal work. ({e})"
                 ))
                 .small(),
             );
@@ -1099,14 +1416,9 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label("Folder");
-                let mut folder = self.settings.folder.display().to_string();
-                if ui.text_edit_singleline(&mut folder).changed() {
-                    self.settings.folder = PathBuf::from(folder);
-                }
-                ui.end_row();
-                ui.label("Name");
-                ui.text_edit_singleline(&mut self.settings.name);
+                ui.label("New project");
+                ui.text_edit_singleline(&mut self.settings.name)
+                    .on_hover_text(format!("The next New scan's folder name, in {} (Settings)", self.settings.folder.display()));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut self.settings.open_in_photocraft, "Open the scan in PhotoCraft");
@@ -1123,19 +1435,97 @@ impl App {
                 }
             } else {
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Quick scan").min_size([110.0, 30.0].into()))
-                    .on_hover_text("A fast colour look at the lowest resolution, in the preview only: for framing and orientation")
+                    .add_enabled(!busy, egui::Button::new("Quick scan").min_size([100.0, 30.0].into()))
+                    .on_hover_text("A fast colour look at the lowest resolution, for framing, orientation and exposure. Kept as the prescan of the project the next scan goes into")
                     .clicked()
                 {
                     self.start_quick();
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Scan").min_size([110.0, 30.0].into())).clicked() {
-                    self.start();
+                if ui
+                    .add_enabled(!busy, egui::Button::new("New scan").min_size([100.0, 30.0].into()))
+                    .on_hover_text(format!("Scans into a new project folder, {}", self.settings.folder.join(self.settings.name.trim()).display()))
+                    .clicked()
+                {
+                    self.start(false);
+                }
+                let rescan_note = match &self.project {
+                    None => "Open a project first: a rescan is added to it".to_string(),
+                    Some((_, p)) => {
+                        let first = p.passes.first().map(|f| f.dpi).unwrap_or(self.settings.dpi);
+                        let mut t = format!(
+                            "Scans the slide again and adds it to {} as pass {}: lined up with the document, in its own group with its own infrared and dust score; nothing is replaced",
+                            p.name,
+                            p.next_pass()
+                        );
+                        if self.settings.dpi != first {
+                            t += &format!(". At {} dpi it is scaled to the project's {first} dpi", self.settings.dpi);
+                        }
+                        t
+                    }
+                };
+                if ui.add_enabled(!busy && self.project.is_some(), egui::Button::new("Rescan").min_size([100.0, 30.0].into())).on_hover_text(rescan_note).on_disabled_hover_text("Open a project first: a rescan is added to it").clicked() {
+                    self.start(true);
                 }
             }
         });
         ui.add_space(14.0);
         ui.add_enabled_ui(!busy, |ui| self.open_controls(ui));
+    }
+
+    /// Settings: where projects go, and which SANE scans. Kept between runs.
+    fn settings_tab(&mut self, ui: &mut Ui) {
+        let busy = self.running.is_some();
+        ui.label(egui::RichText::new("Projects folder").strong());
+        ui.label(egui::RichText::new("New scans make their project folders here, and Open lists what is here. It must be inside your home folder.").small());
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.folder_edit).desired_width(260.0));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                apply = true;
+            }
+            if ui.add_enabled(!busy, egui::Button::new("Use")).clicked() {
+                apply = true;
+            }
+        });
+        let default = insane_photocraft::default_work_folder();
+        if self.settings.folder != default && ui.small_button(format!("Back to {}", default.display())).clicked() {
+            self.folder_edit = default.display().to_string();
+            apply = true;
+        }
+        if apply {
+            let f = PathBuf::from(self.folder_edit.trim());
+            match config::check_projects_folder(&f) {
+                Err(e) => self.log.push(format!("Not changed: {e}")),
+                Ok(()) if f == self.settings.folder => {}
+                Ok(()) => {
+                    self.settings.folder = f.clone();
+                    insane_photocraft::set_work_folder(f.clone());
+                    self.config.projects = (f != default).then_some(f.clone());
+                    match self.config.save() {
+                        Ok(()) => self.log.push(format!("Projects folder: {} (saved)", f.display())),
+                        Err(e) => self.log.push(format!("Projects folder: {} (not saved: {e})", f.display())),
+                    }
+                    if insane_photocraft::PhotoCraft::attach_if_running().is_some() {
+                        self.log.push("PhotoCraft is running for the old folder: save your work there and close it before the next scan or open; inSANE starts it again for this folder".into());
+                    }
+                }
+            }
+        }
+        ui.label(egui::RichText::new(format!("Now: {}", self.settings.folder.display())).small());
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new("SANE").strong());
+        ui.label(egui::RichText::new("The scanner library. The built-in one has the OpticFilm 8200i fixes (exposure, cleaner infrared).").small());
+        let before = insane_sane::choice();
+        self.sane_picker(ui, busy);
+        if insane_sane::choice() != before {
+            self.config.set_sane_choice(insane_sane::choice());
+            if let Err(e) = self.config.save() {
+                self.log.push(format!("The SANE choice was not saved: {e}"));
+            }
+        }
+        if insane_sane::Choice::from_env().is_some() {
+            ui.label(egui::RichText::new("INSANE_SANE is set: it chooses at start, over this setting.").small().italics());
+        }
     }
 
     /// Mask: which mask layer, building it from the infrared, correcting it by hand.
@@ -1145,6 +1535,7 @@ impl App {
             Some(src) => ui.label(egui::RichText::new(format!("In \"{}\"", src.document)).small()),
             None => ui.label(egui::RichText::new("Open a scan in PhotoCraft (Scan tab) to work on its masks.").small().italics()),
         };
+        self.pass_picker(ui, false);
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Mask layer").strong());
         ui.label(
@@ -1167,7 +1558,7 @@ impl App {
             )
             .small(),
         );
-        let has_ir = self.sources.as_ref().is_some_and(|s| s.channels.iter().any(|c| c == "Infrared"));
+        let has_ir = self.infrared_channel().is_some();
         ui.horizontal(|ui| {
             ui.label("Paint over");
             ui.selectable_value(&mut self.paint_over, insane_photocraft::Reference::Scan, "Scan")
@@ -1194,7 +1585,7 @@ impl App {
             if let Some(doc) = doc {
                 self.show_infrared = self.paint_over == insane_photocraft::Reference::Infrared;
                 let ctx = self.ctx.clone();
-                job::spawn_ready_to_paint(doc, target, self.paint_over, self.side.0.clone(), move || ctx.request_repaint());
+                job::spawn_ready_to_paint(doc, target, self.paint_over, self.current_pass(), self.side.0.clone(), move || ctx.request_repaint());
             }
         }
     }
@@ -1279,7 +1670,7 @@ impl ShellApp for App {
 
 fn main() {
     let spec = AppSpec::new("se.daedaluz.insane", "inSANE (LaMa)", Defaults::new([1100.0, 720.0], [760.0, 480.0]));
-    // insane [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]
+    // insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif]
     let mut tab = Tab::Scan;
     let mut photocraft = true;
     let mut open = None;
@@ -1290,22 +1681,21 @@ fn main() {
                 tab = match args.next().as_deref() {
                     Some("mask") => Tab::Mask,
                     Some("dust") => Tab::Dust,
+                    Some("settings") => Tab::Settings,
                     _ => Tab::Scan,
                 }
             }
             "--no-photocraft" => photocraft = false,
             "-h" | "--help" => {
-                println!("usage: insane [--tab scan|mask|dust] [--no-photocraft] [SCAN.tif]");
+                println!("usage: insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif]");
                 return;
             }
             p => open = Some(PathBuf::from(p)),
         }
     }
     if let Err(e) = craft_ui::shell::app::run(spec, move |ctx| {
-        if let Some(c) = insane_sane::Choice::from_env() {
-            insane_sane::set_choice(c);
-        }
         let mut app = App::new(ctx);
+        insane_sane::set_choice(insane_sane::Choice::from_env().unwrap_or(app.config.sane_choice()));
         {
             let ctx = ctx.clone();
             job::spawn_lama_warm_up(app.side.0.clone(), move || ctx.request_repaint());
@@ -1313,8 +1703,14 @@ fn main() {
         app.tab = tab;
         app.settings.open_in_photocraft = photocraft;
         if let Some(p) = open {
-            app.open_path = Some(p.clone());
-            app.start_open(p);
+            // A project folder (or its project.json or document), else a scan file.
+            let dir = if p.is_dir() { Some(p.clone()) } else { p.parent().filter(|d| project::is_project(d)).map(|d| d.to_path_buf()) };
+            let what = match dir.filter(|d| project::is_project(d)) {
+                Some(d) => Saved::Project(d),
+                None => Saved::LooseScan(p),
+            };
+            app.open_choice = Some(what.clone());
+            app.start_open(what, false);
         }
         app
     }) {

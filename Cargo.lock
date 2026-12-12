@@ -5257,6 +5257,7 @@ dependencies = [
  "insane-photocraft",
  "insane-sane",
  "photocraft-dust-mask",
+ "serde",
  "serde_json",
 ]
 
@@ -5269,6 +5270,8 @@ dependencies = [
  "photocraft-dust-mask",
  "rayon",
  "rustfft",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

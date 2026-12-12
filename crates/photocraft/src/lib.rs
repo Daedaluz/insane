@@ -3,7 +3,9 @@
 //!
 //! Connecting: the PhotoCraft this program started (its port and token) is used when it
 //! answers; otherwise this starts PhotoCraft itself with its own port and token. Files are passed by path relative to the read root (the home
-//! folder), so scans must live under it.
+//! folder), so scans must live under it. PhotoCraft may write only inside the work folder (the
+//! projects folder, [`set_work_folder`]): the projects' documents, and scratch files in its
+//! hidden `.insane-tmp`.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -14,6 +16,12 @@ use craft_automation::client::ControlClient;
 use serde_json::{Value, json};
 
 pub const OWN_PORT: u16 = 7879;
+
+/// The control port inSANE's PhotoCraft listens on: [`OWN_PORT`], or `$INSANE_PHOTOCRAFT_PORT`
+/// (for running a second, separate one, e.g. for tests).
+pub fn own_port() -> u16 {
+    std::env::var("INSANE_PHOTOCRAFT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(OWN_PORT)
+}
 
 /// The Infrared Dust Mask plug-in (photocraft-dust-mask), built for wasm32; installed into
 /// PhotoCraft so the mask can be made there, in place.
@@ -27,6 +35,37 @@ pub const INFRARED_VIEW: &str = "Infrared (view)";
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+/// The projects folder: PhotoCraft's write root.
+static WORK: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// The default projects folder.
+pub fn default_work_folder() -> PathBuf {
+    home().join("Pictures/Scans")
+}
+
+/// Sets the projects folder (PhotoCraft's write root). A PhotoCraft started for another folder
+/// must be closed before inSANE can save there (see [`PhotoCraft::connect_or_launch`]).
+pub fn set_work_folder(p: PathBuf) {
+    *WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+}
+
+pub fn work_folder() -> PathBuf {
+    WORK.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(default_work_folder)
+}
+
+/// The scratch folder's name inside the work folder.
+pub const SCRATCH: &str = ".insane-tmp";
+
+/// The write root a running PhotoCraft was started with by inSANE, as recorded at its start.
+fn root_file() -> PathBuf {
+    config_dir().join("photocraft-write-root")
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let c = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    c(a) == c(b)
 }
 
 fn config_dir() -> PathBuf {
@@ -74,6 +113,12 @@ pub struct LayerInfo {
     pub pixels: bool,
     /// The Layers panel's label colour ("none", "green", …).
     pub label: String,
+    /// The group it is in, if any.
+    pub parent: Option<Value>,
+    /// A layer group.
+    pub group: bool,
+    /// Selected in the Layers panel.
+    pub selected: bool,
 }
 
 impl LayerInfo {
@@ -129,6 +174,19 @@ pub enum Base {
     Merged,
     /// One layer alone (its id).
     Layer(Value),
+    /// These layers together, and nothing else (a pass: its scan and its fills).
+    Layers(Vec<Value>),
+}
+
+impl Base {
+    /// The layers this base keeps visible, if it is not the merged view.
+    pub fn kept(&self) -> Option<Vec<Value>> {
+        match self {
+            Base::Merged => None,
+            Base::Layer(id) => Some(vec![id.clone()]),
+            Base::Layers(ids) => Some(ids.clone()),
+        }
+    }
 }
 
 /// Where the fill's mask comes from.
@@ -157,9 +215,21 @@ impl PhotoCraft {
     /// Attaches to a running PhotoCraft we can reach, else starts one.
     pub fn connect_or_launch() -> Result<Self, String> {
         let token_file = config_dir().join("control.token");
-        if port_open(OWN_PORT) {
+        if port_open(own_port()) {
             if let Some(t) = read_token(&token_file) {
-                return Self::attach(OWN_PORT, t, home(), exchange_dir());
+                let work = work_folder();
+                let started_for = std::fs::read_to_string(root_file()).ok().map(|s| PathBuf::from(s.trim()));
+                if !started_for.as_deref().is_some_and(|r| same_folder(r, &work)) {
+                    return Err(format!(
+                        "PhotoCraft is running, started {} — inSANE now saves into {}. Save your work in PhotoCraft and close it; inSANE starts it again for this folder",
+                        match &started_for {
+                            Some(r) => format!("for another folder ({})", r.display()),
+                            None => "by an older inSANE".into(),
+                        },
+                        work.display()
+                    ));
+                }
+                return Self::attach(own_port(), t, home(), work);
             }
         }
         Self::launch(&token_file)
@@ -167,9 +237,9 @@ impl PhotoCraft {
 
     /// A running PhotoCraft this program can reach, without starting one.
     pub fn attach_if_running() -> Option<Self> {
-        if port_open(OWN_PORT) {
+        if port_open(own_port()) {
             if let Some(t) = read_token(&config_dir().join("control.token")) {
-                return Self::attach(OWN_PORT, t, home(), exchange_dir()).ok();
+                return Self::attach(own_port(), t, home(), work_folder()).ok();
             }
         }
         None
@@ -182,28 +252,29 @@ impl PhotoCraft {
 
     fn launch(token_file: &Path) -> Result<Self, String> {
         let bin = find_photocraft().ok_or("PhotoCraft was not found (set PHOTOCRAFT_BIN)")?;
-        let exchange = exchange_dir();
-        std::fs::create_dir_all(&exchange).map_err(|e| e.to_string())?;
+        let work = work_folder();
+        std::fs::create_dir_all(work.join(SCRATCH)).map_err(|e| format!("{}: {e}", work.display()))?;
         if let Some(d) = token_file.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let child = Command::new(&bin)
-            .args(["--control", &OWN_PORT.to_string(), "--control-token-file"])
+            .args(["--control", &own_port().to_string(), "--control-token-file"])
             .arg(token_file)
             .arg("--automation-read-root")
             .arg(home())
             .arg("--automation-write-root")
-            .arg(&exchange)
+            .arg(&work)
             .env("PHOTOCRAFT_NO_DESKTOP_INTEGRATION", "1")
             .env_remove("PHOTOCRAFT_CONTROL_TOKEN")
             .env_remove("PHOTOCRAFT_CONTROL_PORT")
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
+        let _ = std::fs::write(root_file(), work.to_string_lossy().as_bytes());
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(60) {
-            if port_open(OWN_PORT) {
+            if port_open(own_port()) {
                 if let Some(t) = read_token(token_file) {
-                    let mut pc = Self::attach(OWN_PORT, t, home(), exchange_dir())?;
+                    let mut pc = Self::attach(own_port(), t, home(), work.clone())?;
                     pc.child = Some(child);
                     return Ok(pc);
                 }
@@ -347,9 +418,9 @@ impl PhotoCraft {
         if self.active_index()? != ci {
             self.run("document.activate", json!({ "document": ci }))?;
         }
-        let path = self.write_root.join(file_name);
+        let (rel, path) = self.scratch(file_name);
         let _ = std::fs::remove_file(&path);
-        let saved = self.call("app.save", json!({ "path": file_name, "tiffCompression": "none", "tiffTransparency": false }));
+        let saved = self.call("app.save", json!({ "path": rel, "tiffCompression": "none", "tiffTransparency": false }));
         let closed = self.close_own(&copy);
         let _ = self.activate(document);
         saved?;
@@ -379,13 +450,13 @@ impl PhotoCraft {
         if self.active_index()? != ci {
             self.run("document.activate", json!({ "document": ci }))?;
         }
-        let path = self.write_root.join(file_name);
+        let (rel, path) = self.scratch(file_name);
         let _ = std::fs::remove_file(&path);
         let r = (|| -> Result<(), String> {
             self.hide_helper_layers(&copy, mask_layer)?;
             self.run("image.imageSize", json!({ "width": pw, "height": ph, "units": "px" }))?;
             self.run("layer.flattenImage", json!({}))?;
-            self.call("app.save", json!({ "path": file_name, "tiffCompression": "none", "tiffTransparency": false }))?;
+            self.call("app.save", json!({ "path": rel, "tiffCompression": "none", "tiffTransparency": false }))?;
             Ok(())
         })();
         let closed = self.close_own(&copy);
@@ -503,6 +574,15 @@ impl PhotoCraft {
             .as_array()
             .map(|a| a.iter().map(|l| (l["id"].clone(), l["name"].as_str().unwrap_or("").to_string(), l["visible"].as_bool().unwrap_or(true))).collect())
             .unwrap_or_default())
+    }
+
+    /// The first layer (top first) whose id is not in `before`: the one a command just made.
+    fn newest(&mut self, document: &str, before: &[Value]) -> Result<Value, String> {
+        self.layers(document)?.into_iter().map(|l| l.0).find(|id| !before.contains(id)).ok_or_else(|| "the new layer is missing".to_string())
+    }
+
+    fn layer_ids(&mut self, document: &str) -> Result<Vec<Value>, String> {
+        Ok(self.layers(document)?.into_iter().map(|l| l.0).collect())
     }
 
     fn layer_id(&mut self, document: &str, name: &str) -> Result<Option<Value>, String> {
@@ -625,21 +705,28 @@ impl PhotoCraft {
     pub fn fill_sources(&mut self, document: &str) -> Result<FillSources, String> {
         let i = self.require(document)?;
         let d = self.run("document.inspect", json!({ "document": i }))?;
-        let layers = d["layers"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .map(|l| LayerInfo {
-                        id: l["id"].clone(),
-                        name: l["name"].as_str().unwrap_or("").to_string(),
-                        visible: l["visible"].as_bool().unwrap_or(true),
-                        has_mask: l["hasMask"].as_bool().unwrap_or(false),
-                        pixels: l["kind"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("pixel") || k.eq_ignore_ascii_case("background")),
-                        label: l["labelColor"].as_str().unwrap_or("none").to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Top first, a group's layers right after it (walked into).
+        fn walk(list: &Value, parent: Option<&Value>, out: &mut Vec<LayerInfo>) {
+            for l in list.as_array().into_iter().flatten() {
+                let kind = l["kind"].as_str().unwrap_or("");
+                out.push(LayerInfo {
+                    id: l["id"].clone(),
+                    name: l["name"].as_str().unwrap_or("").to_string(),
+                    visible: l["visible"].as_bool().unwrap_or(true),
+                    has_mask: l["hasMask"].as_bool().unwrap_or(false),
+                    pixels: kind.eq_ignore_ascii_case("pixel") || kind.eq_ignore_ascii_case("background"),
+                    label: l["labelColor"].as_str().unwrap_or("none").to_string(),
+                    parent: parent.cloned(),
+                    group: kind.eq_ignore_ascii_case("group"),
+                    selected: l["selected"].as_bool().unwrap_or(false),
+                });
+                if let Some(children) = l.get("children") {
+                    walk(children, Some(&l["id"]), out);
+                }
+            }
+        }
+        let mut layers = Vec::new();
+        walk(&d["layers"], None, &mut layers);
         let channels = d["channels"]["alpha"].as_array().map(|a| a.iter().filter_map(|c| c["name"].as_str().map(String::from)).collect()).unwrap_or_default();
         Ok(FillSources { document: document.to_string(), layers, channels, has_selection: d["hasSelection"].as_bool().unwrap_or(false) })
     }
@@ -696,12 +783,25 @@ impl PhotoCraft {
         }
         let before = self.layers(document)?;
         let r = (|| -> Result<(PathBuf, usize), String> {
-            match base {
-                Base::Merged => self.hide_helper_layers(document, helper_mask_layer)?,
-                Base::Layer(keep) => {
+            match base.kept() {
+                None => self.hide_helper_layers(document, helper_mask_layer)?,
+                Some(keep) => {
+                    // The kept layers and the groups they are in show; everything else is hidden.
+                    let all = self.fill_sources(document)?.layers;
+                    let mut show: Vec<Value> = keep.clone();
+                    let mut k = 0;
+                    while k < show.len() {
+                        if let Some(p) = all.iter().find(|l| l.id == show[k]).and_then(|l| l.parent.clone()) {
+                            if !show.contains(&p) {
+                                show.push(p);
+                            }
+                        }
+                        k += 1;
+                    }
                     for (id, _, visible) in &before {
-                        if (id == keep) != *visible {
-                            self.run("layer.setProps", json!({ "layer": id, "visible": id == keep }))?;
+                        let on = show.contains(id);
+                        if on != *visible {
+                            self.run("layer.setProps", json!({ "layer": id, "visible": on }))?;
                         }
                     }
                 }
@@ -710,7 +810,7 @@ impl PhotoCraft {
             Ok((self.export_tiff(document, file_name)?, 3 + k))
         })();
         let _ = self.activate(document);
-        if matches!(base, Base::Layer(_)) {
+        if base.kept().is_some() {
             let now = self.layers(document).unwrap_or_default();
             for (id, _, visible) in &before {
                 if now.iter().any(|l| &l.0 == id && l.2 != *visible) {
@@ -722,6 +822,65 @@ impl PhotoCraft {
         let r = r?;
         deleted?;
         Ok(r)
+    }
+
+    /// Exports what `base` shows of `document` (the layers it keeps alone, or the merged view
+    /// without the helper layers) as a TIFF in the scratch folder, putting the layers'
+    /// visibility back afterwards. For reading a pass's pixels as the document has them now.
+    pub fn export_base(&mut self, document: &str, base: &Base, helper_mask_layer: &str, file_name: &str) -> Result<PathBuf, String> {
+        self.activate(document)?;
+        let before = self.layers(document)?;
+        let r = (|| -> Result<PathBuf, String> {
+            match base.kept() {
+                None => self.hide_helper_layers(document, helper_mask_layer)?,
+                Some(keep) => {
+                    let all = self.fill_sources(document)?.layers;
+                    let mut show: Vec<Value> = keep.clone();
+                    let mut k = 0;
+                    while k < show.len() {
+                        if let Some(p) = all.iter().find(|l| l.id == show[k]).and_then(|l| l.parent.clone()) {
+                            if !show.contains(&p) {
+                                show.push(p);
+                            }
+                        }
+                        k += 1;
+                    }
+                    for (id, _, visible) in &before {
+                        let on = show.contains(id);
+                        if on != *visible {
+                            self.run("layer.setProps", json!({ "layer": id, "visible": on }))?;
+                        }
+                    }
+                }
+            }
+            self.export_tiff(document, file_name)
+        })();
+        let _ = self.activate(document);
+        let now = self.layers(document).unwrap_or_default();
+        for (id, _, visible) in &before {
+            if now.iter().any(|l| &l.0 == id && l.2 != *visible) {
+                let _ = self.run("layer.setProps", json!({ "layer": id, "visible": visible }));
+            }
+        }
+        r
+    }
+
+    /// Selects every top-level layer of `document` and puts them into one new group `name`
+    /// (labelled `color`); returns the group. For making an existing scan document a pass.
+    pub fn group_all(&mut self, document: &str, name: &str, color: &str) -> Result<Value, String> {
+        self.activate(document)?;
+        let top: Vec<Value> = self.fill_sources(document)?.layers.into_iter().filter(|l| l.parent.is_none()).map(|l| l.id).collect();
+        let first = top.first().cloned().ok_or("the document has no layers")?;
+        self.run("layer.select", json!({ "layer": first }))?;
+        for id in top.iter().skip(1) {
+            self.run("layer.select", json!({ "layer": id, "mode": "add" }))?;
+        }
+        let r = self.run("layer.groupLayers", json!({ "name": name, "color": color }))?;
+        let id = r["layer"].clone();
+        if id.is_null() {
+            return Err("PhotoCraft made no group".into());
+        }
+        Ok(id)
     }
 
     /// Merges the fill result layer `result` into the layer `target`, only inside `masks`
@@ -764,6 +923,17 @@ impl PhotoCraft {
                 }
                 Ok(new)
             }
+            // A pass: above its top layer (its latest fill or its scan), so it sits in the group
+            // under the green mask layers. The caller moves it within the group if needed.
+            Base::Layers(ids) => {
+                let order: Vec<Value> = self.layers(document)?.into_iter().map(|l| l.0).collect();
+                let anchor = order.iter().find(|id| ids.contains(id)).cloned();
+                let new = self.add_layer(document, image, name)?;
+                if let (Some(anchor), Some(n)) = (anchor, new.clone()) {
+                    self.run("layer.moveTo", json!({ "layer": n, "target": anchor, "position": "above" }))?;
+                }
+                Ok(new)
+            }
         }
     }
 
@@ -788,10 +958,11 @@ impl PhotoCraft {
                 if let Some((top, _, _)) = self.layers(document)?.into_iter().next() {
                     self.run("layer.select", json!({ "layer": top }))?;
                 }
+                let before = self.layer_ids(document)?;
                 self.run("layer.newFillLayer.solidColor", json!({ "color": "#00ff00" }))?;
-                let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
+                let id = self.newest(document, &before)?;
                 self.run("layer.rasterize.fillContent", json!({ "layer": id.clone() }))?;
-                let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
+                let id = self.newest(document, &before)?;
                 if self.fill_sources(document)?.layers.iter().any(|l| l.id == id && l.has_mask) {
                     self.run("layer.layerMask.delete", json!({ "layer": id.clone() }))?;
                 }
@@ -836,7 +1007,10 @@ impl PhotoCraft {
     /// `reference` is what shows under the mask: the scan with the fill results
     /// (`results_prefix`…) and the infrared view hidden, or the infrared view right under the
     /// mask. Returns notes on what was changed that the user may not expect.
-    pub fn ready_to_paint(&mut self, document: &str, mask: Option<&Value>, reference: Reference, scan_layer: &str, results_prefix: &str) -> Result<Vec<String>, String> {
+    /// `scan`: the scan layer to show under the mask (a pass's), else the layer named
+    /// `scan_layer` or the bottom one; `infrared`: the channel the infrared view shows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ready_to_paint(&mut self, document: &str, mask: Option<&Value>, reference: Reference, scan: Option<&Value>, scan_layer: &str, infrared: &str, results_prefix: &str) -> Result<Vec<String>, String> {
         let i = self.activate(document)?;
         let src = self.fill_sources(document)?;
         let mask = match mask.and_then(|m| src.layers.iter().find(|l| &l.id == m)) {
@@ -870,17 +1044,22 @@ impl PhotoCraft {
         }
         match reference {
             Reference::Scan => {
-                // The scan's layer by name, else the bottom layer (a renamed or older scan).
-                let base = src.layers.iter().find(|l| l.name == scan_layer).or(src.layers.last()).map(|l| l.id.clone());
+                // The pass's scan layer, else the scan's layer by name, else the bottom layer (a
+                // renamed or older scan).
+                let base = scan
+                    .and_then(|s| src.layers.iter().find(|l| &l.id == s))
+                    .or_else(|| src.layers.iter().find(|l| l.name == scan_layer))
+                    .or(src.layers.last())
+                    .map(|l| l.id.clone());
                 for l in &src.layers {
-                    let hide = l.visible && (l.name == INFRARED_VIEW || l.name.starts_with(results_prefix));
+                    let hide = l.visible && (is_view_layer(&l.name) || l.name.starts_with(results_prefix));
                     let show = !l.visible && Some(&l.id) == base.as_ref();
                     if hide || show {
                         self.run("layer.setProps", json!({ "layer": l.id, "visible": show }))?;
                     }
                 }
             }
-            Reference::Infrared => self.show_channel_layer_under(document, "Infrared", INFRARED_VIEW, Some(&mask.id), true)?,
+            Reference::Infrared => self.show_channel_layer_under(document, infrared, &view_layer_name(infrared), Some(&mask.id), true)?,
         }
         self.run("layer.select", json!({ "layer": mask.id }))?;
         self.run("channel.target", json!({ "channel": "mask" }))?;
@@ -905,7 +1084,7 @@ impl PhotoCraft {
         // Any fill layer with a layer mask is a mask layer (the green ones), whatever its name.
         let pass = format!("{mask_layer} (pass ");
         for l in self.fill_sources(document)?.layers {
-            let helper = l.is_mask_layer() || l.name == mask_layer || l.name.starts_with(&pass) || l.name == INFRARED_VIEW;
+            let helper = l.is_mask_layer() || l.name == mask_layer || l.name.starts_with(&pass) || is_view_layer(&l.name);
             if l.visible && helper {
                 self.run("layer.setProps", json!({ "layer": l.id, "visible": false }))?;
             }
@@ -1003,10 +1182,11 @@ impl PhotoCraft {
                 }
                 // A green layer: a fill layer made pixels. With a selection, its mask starts as
                 // the selection (black outside it); then it is filled from the infrared inside.
+                let before = self.layer_ids(document)?;
                 self.run("layer.newFillLayer.solidColor", json!({ "color": "#00ff00" }))?;
-                let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
+                let id = self.newest(document, &before)?;
                 self.run("layer.rasterize.fillContent", json!({ "layer": id.clone() }))?;
-                let id = self.layers(document)?.into_iter().next().map(|l| l.0).ok_or("the new layer is missing")?;
+                let id = self.newest(document, &before)?;
                 if !self.fill_sources(document)?.layers.iter().any(|l| l.id == id && l.has_mask) {
                     self.run("layer.layerMask.hideAll", json!({ "layer": id.clone() }))?;
                 }
@@ -1231,6 +1411,146 @@ impl PhotoCraft {
         self.run("image.crop", p)
     }
 
+    /// A scratch file's path for app.save (relative to the write root) and on disk.
+    fn scratch(&self, file_name: &str) -> (String, PathBuf) {
+        let dir = self.write_root.join(SCRATCH);
+        let _ = std::fs::create_dir_all(&dir);
+        (format!("{SCRATCH}/{file_name}"), dir.join(file_name))
+    }
+
+    /// Saves `document` as `path` (a .pcraft in the work folder, so under the write root) and
+    /// returns its name afterwards (PhotoCraft names it after the file it was saved as). Waits
+    /// until the file is there.
+    pub fn save_as(&mut self, document: &str, path: &Path) -> Result<String, String> {
+        let root = self.write_root.canonicalize().map_err(|e| format!("{}: {e}", self.write_root.display()))?;
+        let dir = path.parent().ok_or("no folder to save in")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let full = dir.canonicalize().map_err(|e| e.to_string())?.join(path.file_name().ok_or("no file name")?);
+        let rel = full
+            .strip_prefix(&root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .map_err(|_| format!("{} is outside the folder PhotoCraft may save in ({})", full.display(), root.display()))?;
+        let before = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
+        let names_before = self.document_names()?;
+        self.activate(document)?;
+        let r = self.call("app.save", json!({ "path": rel }))?;
+        // Wait for the file (a large document takes a while).
+        let start = Instant::now();
+        loop {
+            let now = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
+            if now.is_some() && now != before && !full.join("save.lock").exists() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(300) {
+                return Err(format!("PhotoCraft did not write {} ({r})", full.display()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let file = full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let names = self.document_names()?;
+        if names.iter().filter(|n| **n == file).count() == 1 {
+            return Ok(file);
+        }
+        // Not renamed: the document keeps its name.
+        if names.iter().any(|n| n == document) {
+            return Ok(document.to_string());
+        }
+        Ok(names.into_iter().find(|n| !names_before.contains(n)).unwrap_or(file))
+    }
+
+    /// The id a layer reference resolves to (ids are numbers in PhotoCraft's replies).
+    pub fn id_of(v: &Value) -> Option<u64> {
+        v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    }
+
+    /// Puts the layer `layer` into a new group named `name`, labelled `color`; returns the group.
+    pub fn group_layer(&mut self, document: &str, layer: &Value, name: &str, color: &str) -> Result<Value, String> {
+        self.activate(document)?;
+        let r = self.run("layer.groupLayers", json!({ "layer": layer, "name": name, "color": color }))?;
+        let id = r["layer"].clone();
+        if id.is_null() {
+            return Err("PhotoCraft made no group".into());
+        }
+        Ok(id)
+    }
+
+    /// Moves `layer` "above", "below" or "into" (the top of a group) `target`.
+    pub fn move_layer(&mut self, document: &str, layer: &Value, target: &Value, position: &str) -> Result<(), String> {
+        self.activate(document)?;
+        self.run("layer.moveTo", json!({ "layer": layer, "target": target, "position": position })).map(|_| ())
+    }
+
+    pub fn rename_layer(&mut self, document: &str, layer: &Value, name: &str) -> Result<(), String> {
+        self.activate(document)?;
+        self.run("layer.setProps", json!({ "layer": layer, "name": name })).map(|_| ())
+    }
+
+    /// Adds a rescan to `target`: the file `image` (the document's size; RGB plus extra channels
+    /// named in the file) becomes the layer `layer` at the top, and each of `channels`
+    /// (the file's name, the name in the document) is copied in as an alpha channel, sample for
+    /// sample. Returns the new layer's id.
+    pub fn add_pass(&mut self, target: &str, image: &Path, layer: &str, channels: &[(String, String)]) -> Result<Value, String> {
+        let scratch = self.open(image)?;
+        if scratch == target {
+            return Err("the rescan's file has the same name as the document".into());
+        }
+        let r = (|| -> Result<Value, String> {
+            let ti = self.require(target)?;
+            let si = self.activate(&scratch)?;
+            let have = self.alpha_channels(&scratch)?;
+            for (from, to) in channels {
+                if !have.contains(from) {
+                    return Err(format!("the rescan has no {from} channel"));
+                }
+                if self.alpha_channels(target)?.contains(to) {
+                    self.activate(target)?;
+                    self.run("channel.delete", json!({ "channel": to }))?;
+                    self.activate(&scratch)?;
+                }
+                self.run("channel.duplicate", json!({ "channel": from, "name": to, "document": ti }))?;
+            }
+            let layers = self.run("layer.list", json!({ "document": si }))?;
+            let ids: Vec<Value> = layers["layers"].as_array().map(|a| a.iter().filter_map(|l| l.get("id").cloned()).collect()).unwrap_or_default();
+            if ids.is_empty() {
+                return Err(format!("no layers in {}", image.display()));
+            }
+            self.activate(target)?;
+            if let Some((top, _, _)) = self.layers(target)?.into_iter().next() {
+                self.run("layer.select", json!({ "layer": top }))?;
+            }
+            let ti = self.require(target)?;
+            let si = self.require(&scratch)?;
+            let copied = self.run("layer.copyToDocument", json!({ "document": ti, "source": si, "layers": ids, "offset": [0, 0], "name": layer }))?;
+            copied["layers"].as_array().and_then(|l| l.first().cloned()).ok_or_else(|| "the rescan's layer did not arrive".to_string())
+        })();
+        let closed = self.close_own(&scratch);
+        let _ = self.activate(target);
+        let id = r?;
+        closed?;
+        // The copied channels' overlays hidden, as a scan's own are.
+        for (_, to) in channels {
+            let _ = self.run("channel.setVisible", json!({ "channel": to, "visible": false }));
+        }
+        let _ = self.run("layer.setProps", json!({ "layer": id.clone(), "locks": position_lock() }));
+        Ok(id)
+    }
+
+    /// Shows the group `keep` and hides the groups in `others` (one pass alone); returns the
+    /// names of those it hid.
+    pub fn solo_group(&mut self, document: &str, keep: &Value, others: &[Value]) -> Result<Vec<String>, String> {
+        let layers = self.fill_sources(document)?.layers;
+        let mut hidden = Vec::new();
+        for l in &layers {
+            if &l.id == keep && !l.visible {
+                self.run("layer.setProps", json!({ "layer": l.id, "visible": true }))?;
+            } else if others.contains(&l.id) && l.visible {
+                self.run("layer.setProps", json!({ "layer": l.id, "visible": false }))?;
+                hidden.push(l.name.clone());
+            }
+        }
+        Ok(hidden)
+    }
+
     /// File › Automate › Crop and Straighten Photos on the active document; returns the new
     /// documents' indices.
     pub fn crop_and_straighten(&mut self) -> Result<Vec<u64>, String> {
@@ -1239,7 +1559,19 @@ impl PhotoCraft {
     }
 }
 
-/// Where scratch files for PhotoCraft go (under the home folder, so PhotoCraft may read them).
+/// Where scratch files for PhotoCraft go: `.insane-tmp` in the work folder (PhotoCraft may
+/// write there, and read it: it is under the home folder).
 pub fn exchange_dir() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("insane")
+    work_folder().join(SCRATCH)
+}
+
+/// The view-only layer showing the infrared channel `channel` ("Infrared (view)",
+/// "Infrared 2 (view)").
+pub fn view_layer_name(channel: &str) -> String {
+    format!("{channel} (view)")
+}
+
+/// One of the view-only infrared layers.
+pub fn is_view_layer(name: &str) -> bool {
+    name.starts_with("Infrared") && name.ends_with("(view)")
 }

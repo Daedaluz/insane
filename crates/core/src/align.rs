@@ -426,9 +426,14 @@ pub(crate) fn cubic(t: f32) -> [f32; 4] {
 /// Resamples `moving` into the reference frame: out(x, y) = moving(transform(x, y)), bicubic,
 /// edges clamped.
 pub fn warp(moving: &Plane, transform: Affine) -> Plane {
+    warp_to(moving, transform, moving.w, moving.h)
+}
+
+/// [`warp`] into an image of `out_w` × `out_h`: out(x, y) = moving(transform(x, y)).
+pub fn warp_to(moving: &Plane, transform: Affine, out_w: usize, out_h: usize) -> Plane {
     let (w, h) = (moving.w, moving.h);
-    let mut out = Plane::new(w, h);
-    out.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    let mut out = Plane::new(out_w, out_h);
+    out.px.par_chunks_mut(out_w).enumerate().for_each(|(y, row)| {
         for (x, o) in row.iter_mut().enumerate() {
             let (sx, sy) = transform.apply(x as f64, y as f64);
             let (fx, fy) = (sx.floor(), sy.floor());
