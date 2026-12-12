@@ -40,7 +40,7 @@ License: GPL-2.0+ with the SANE exception
  /usr/share/licenses/insane/sane-backends/.
 COPYRIGHT
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)-${DEB_REVISION:-2}~$suffix
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)-${DEB_REVISION:-1}~$suffix
 # The libraries the program and the built-in SANE link; the window system, EGL and Vulkan
 # are opened at run time.
 work=$(mktemp -d)

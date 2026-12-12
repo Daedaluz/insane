@@ -165,10 +165,10 @@ other x86_64 Linux systems with glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Fe
 and later):
 
 ```bash
-sudo pacman -U insane-0.1.0-2-x86_64.pkg.tar.zst          # Arch, CachyOS
-sudo apt install ./insane_0.1.0-2.deb13_amd64.deb          # Debian 13
-sudo apt install ./insane_0.1.0-2.ubuntu26.04_amd64.deb    # Ubuntu 26.04
-chmod +x inSANE-0.1.0-x86_64.AppImage && ./inSANE-0.1.0-x86_64.AppImage   # anything else
+sudo pacman -U insane-0.2.0-1-x86_64.pkg.tar.zst          # Arch, CachyOS
+sudo apt install ./insane_0.2.0-1.deb13_amd64.deb          # Debian 13
+sudo apt install ./insane_0.2.0-1.ubuntu26.04_amd64.deb    # Ubuntu 26.04
+chmod +x inSANE-0.2.0-x86_64.AppImage && ./inSANE-0.2.0-x86_64.AppImage   # anything else
 ```
 
 The packages install `insane`, a desktop entry, and the built-in SANE with the 8200i fixes in

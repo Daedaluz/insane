@@ -5267,7 +5267,7 @@ dependencies = [
 
 [[package]]
 name = "insane"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "craft-behavior",
  "craft-dialogs",
@@ -5287,7 +5287,7 @@ dependencies = [
 
 [[package]]
 name = "insane-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "craft-tiff",
  "flate2",
@@ -5301,7 +5301,7 @@ dependencies = [
 
 [[package]]
 name = "insane-inpaint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "burn",
  "sha2 0.11.3",
@@ -5311,7 +5311,7 @@ dependencies = [
 
 [[package]]
 name = "insane-photocraft"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "craft-automation",
@@ -5321,7 +5321,7 @@ dependencies = [
 
 [[package]]
 name = "insane-sane"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading 0.9.1",
  "thiserror 2.0.21",
