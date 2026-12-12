@@ -177,7 +177,8 @@ pub fn write(path: &std::path::Path, img: &Rgbi) -> Result<(), Error> {
     Ok(())
 }
 
-/// An uncompressed, chunky 16-bit TIFF as PhotoCraft exports it (`tiffCompression: none`):
+/// An uncompressed, chunky 16-bit TIFF as PhotoCraft exports it (`tiffCompression: none`; 8-bit
+/// and 32-bit float samples are scaled to 16 bits):
 /// width, height, samples per pixel, the interleaved samples and the resolution (dpi), if set.
 pub struct Raw16 {
     pub width: usize,
@@ -260,8 +261,14 @@ fn read_raw16_bytes(b: &[u8], path: &std::path::Path) -> Result<Raw16, Error> {
     if !matches!(predictor, 1 | 2) {
         return Err(bad(&format!("predictor {predictor} is not supported")));
     }
-    if tags.get(&258).is_some_and(|v| v.iter().any(|&b| b != 16)) {
-        return Err(bad("not 16-bit"));
+    // 16-bit as is; 8-bit and 32-bit float (what PhotoCraft writes for other images) scaled to it.
+    let bits = one(258).unwrap_or(1);
+    if tags.get(&258).is_some_and(|v| v.iter().any(|&b| b != bits)) {
+        return Err(bad("channels of different depths"));
+    }
+    let float = one(339).unwrap_or(1) == 3;
+    if !matches!((bits, float), (8, false) | (16, false) | (32, true)) {
+        return Err(bad(&format!("{bits}-bit{} samples are not supported (8, 16 and 32-bit float are)", if float { " float" } else { "" })));
     }
     if one(284).unwrap_or(1) != 1 {
         return Err(bad("planar layout is not supported"));
@@ -280,15 +287,30 @@ fn read_raw16_bytes(b: &[u8], path: &std::path::Path) -> Result<Raw16, Error> {
             raw = out;
             &raw[..]
         };
-        data.extend(s.chunks_exact(2).map(|p| if le { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) }));
+        match bits {
+            8 => {
+                // Differencing works on the stored 8-bit values: undone per strip row below.
+                data.extend(s.iter().map(|&v| v as u16));
+            }
+            32 => data.extend(s.chunks_exact(4).map(|p| {
+                let f = if le { f32::from_le_bytes([p[0], p[1], p[2], p[3]]) } else { f32::from_be_bytes([p[0], p[1], p[2], p[3]]) };
+                (f.clamp(0.0, 1.0) * 65535.0).round() as u16
+            })),
+            _ => data.extend(s.chunks_exact(2).map(|p| if le { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) })),
+        }
     }
     data.truncate(w * h * spp);
-    if predictor == 2 {
-        // Horizontal differencing, per row and sample.
+    if predictor == 2 && bits != 32 {
+        // Horizontal differencing, per row and sample, in the stored width.
         for row in data.chunks_mut(w * spp) {
             for i in spp..row.len() {
-                row[i] = row[i].wrapping_add(row[i - spp]);
+                row[i] = if bits == 8 { (row[i] as u8).wrapping_add(row[i - spp] as u8) as u16 } else { row[i].wrapping_add(row[i - spp]) };
             }
+        }
+    }
+    if bits == 8 {
+        for v in &mut data {
+            *v *= 257;
         }
     }
     if data.len() != w * h * spp {
@@ -367,6 +389,48 @@ fn extra_names(b: &[u8], le: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A classic little-endian TIFF, 2 × 1 px, 8-bit grey with an alpha sample, uncompressed.
+    fn tiff8(pixels: &[u8], spp: u16) -> Vec<u8> {
+        let mut b = b"II*\0".to_vec();
+        b.extend_from_slice(&8u32.to_le_bytes());
+        let tags: Vec<(u16, u16, u32, u32)> = vec![
+            (256, 3, 1, 2),
+            (257, 3, 1, 1),
+            (258, 3, 1, 8),
+            (259, 3, 1, 1),
+            (262, 3, 1, 1),
+            (273, 4, 1, 8 + 2 + 7 * 12 + 4),
+            (277, 3, 1, spp as u32),
+        ];
+        let mut tags = tags;
+        tags.push((279, 4, 1, pixels.len() as u32));
+        b.truncate(8);
+        b.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+        let data_at = 8 + 2 + tags.len() * 12 + 4;
+        for (tag, typ, count, val) in &tags {
+            b.extend_from_slice(&tag.to_le_bytes());
+            b.extend_from_slice(&typ.to_le_bytes());
+            b.extend_from_slice(&count.to_le_bytes());
+            let v = if *tag == 273 { data_at as u32 } else { *val };
+            if *typ == 3 {
+                b.extend_from_slice(&(v as u16).to_le_bytes());
+                b.extend_from_slice(&[0, 0]);
+            } else {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(pixels);
+        b
+    }
+
+    #[test]
+    fn reads_8_bit_as_16() {
+        let r = read_raw16_bytes(&tiff8(&[0, 255, 128, 64], 2), std::path::Path::new("t.tif")).unwrap();
+        assert_eq!((r.width, r.height, r.samples), (2, 1, 2));
+        assert_eq!(r.data, vec![0, 65535, 128 * 257, 64 * 257]);
+    }
     #[test]
     fn meta_round_trip() {
         let p = Plane::new(8, 4);

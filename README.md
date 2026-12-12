@@ -64,6 +64,20 @@ scan-20261207-201550/
 - **Saving**: inSANE saves the document after each of its own steps (a pass, a crop, a mask, a
   fill); your own edits in PhotoCraft are saved with Ctrl+S there, into the project.
 
+### Repairing an image that was not scanned here
+
+**Open an image…** (on the Scan tab, also without a scanner; or drop the file on the window, or
+give it on the command line) opens a photo or a scan from elsewhere, in any format PhotoCraft
+opens (JPEG, PNG, TIFF, WebP, HEIC, PSD, raw, …), as a project of its own named after the file:
+
+- the original is copied into the folder as it came, and never changed;
+- PhotoCraft decodes it; inSANE makes it 16-bit RGB (grey and 8-bit images included, layers
+  flattened) as the project's pass file, and the document from that, in a group "Image — name";
+- there is no infrared, so the damage is painted on the Mask tab (Create mask, Ready to paint)
+  and filled with Remove dust, which works on the image's group as on a pass. An inSANE scan's
+  TIFF keeps its `Infrared` and `Dust score`, so its mask can be built from them;
+- Rescan is off for these projects (there is no slide behind them).
+
 PhotoCraft may write only inside the projects folder (inSANE's scratch files go to its hidden
 `.insane-tmp`). A PhotoCraft started for another folder (or by an older inSANE) has to be closed
 before inSANE can save there; inSANE says so.
@@ -120,7 +134,7 @@ More cases, with hairs and a fibre loop at 3600 dpi: [case/](case/README.md).
   (the `exposure` option, infrared dark shading, gray scans) add inSANE's exposure setting
   and a cleaner infrared. The scanner's USB permission still comes from a udev rule: see
   [Scanner access](#scanner-access-udev).
-- PhotoCraft 0.23 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
+- PhotoCraft 0.23 or 0.24 (an AppImage in `~/.local/bin`, `photocraft` on `PATH`, or `PHOTOCRAFT_BIN`).
   inSANE starts its own PhotoCraft (control port 7879) and reuses it while it runs.
 - For dust removal, LaMa: big-lama's weights (`big-lama.pt`, 206 MB, downloaded from the Dust tab
   into `~/.local/share/insane/lama`); then only the graphics driver with Vulkan is needed. The
@@ -217,7 +231,7 @@ Linux only for now (x86_64; SANE is loaded as `libsane.so.1`). From source:
    the program links only libc and loads the window system, Vulkan and SANE when it runs.
    `target/release/insane` can also be copied as-is to another Linux with the same or a newer
    glibc.
-3. **PhotoCraft 0.23**: set `PHOTOCRAFT_BIN`, put `photocraft` on `PATH`, or drop
+3. **PhotoCraft 0.23 or 0.24**: set `PHOTOCRAFT_BIN`, put `photocraft` on `PATH`, or drop
    `photocraft*.AppImage` into `~/.local/bin` (the last name in sort order is used). Without it,
    start with `--no-photocraft`.
 4. **Scanning**: SANE, either

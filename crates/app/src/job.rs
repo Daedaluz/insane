@@ -127,6 +127,8 @@ pub fn spawn_lama_warm_up(tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) 
 
 /// The name of the scan's own layer (instead of "Background").
 pub const SCAN_LAYER: &str = "Scan";
+/// The layer of an imported image.
+pub const IMAGE_LAYER: &str = "Image";
 
 /// The green fill layer whose layer mask is the dust.
 pub const MASK_LAYER: &str = "Dust mask";
@@ -342,7 +344,8 @@ fn open_project(dir: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Resu
     let as_saved = p.clone();
     let preview_of_file = |send: &dyn Fn(Msg)| -> Result<(), String> {
         let (rgb, ir, k) = project_preview(dir, &as_saved, 1800)?;
-        let found = suggest_frame(&rgb[0], &rgb[1], &rgb[2], ir.as_ref());
+        // An imported photo has no mount to find a crop from.
+        let found = if as_saved.is_imported() { None } else { suggest_frame(&rgb[0], &rgb[1], &rgb[2], ir.as_ref()) };
         let frame = found.map(|f| frame::Frame { cx: (f.cx + 0.5) * k - 0.5, cy: (f.cy + 0.5) * k - 0.5, w: f.w * k, h: f.h * k, angle: f.angle });
         let (pw, ph, rgba) = preview(&rgb[0], &rgb[1], &rgb[2]);
         send(Msg::Preview { w: pw, h: ph, rgba, full_w: dw, full_h: dh, frame });
@@ -444,6 +447,7 @@ fn adopt(tif: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result<Path
         layer: None,
         channels: project::Channels { infrared: has("Infrared").then_some(ir), dust_score: has(DUST_SCORE).then_some(score) },
         placement: None,
+        imported: None,
     });
     drop(raw);
     let open_name = tif.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -478,6 +482,137 @@ fn adopt(tif: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result<Path
         send(Msg::Opened { name: doc, dpi });
     }
     send(Msg::Project(dir.clone(), p));
+    Ok(dir)
+}
+
+/// Opens an image file (a photo, an old scan from elsewhere: anything PhotoCraft opens) as a
+/// new project, to repair it: the original copied into the folder as it is, the document made
+/// RGB 16-bit, its layers grouped as the image's, a 16-bit TIFF of it as pass 1's file (for the
+/// preview and file-based crops), saved as the project's document.
+pub fn spawn_import(file: PathBuf, s: Settings, tx: Sender<Msg>, repaint: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        let send = |m: Msg| {
+            let _ = tx.send(m);
+            repaint();
+        };
+        match import_image(&file, &s, &send) {
+            Ok(p) => send(Msg::Done(p)),
+            Err(e) => send(Msg::Failed(e)),
+        }
+    });
+}
+
+/// A folder name from a file name: letters, digits and . - _ kept, the rest made "-".
+fn folder_name(stem: &str) -> String {
+    let n: String = stem.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
+    let n = n.trim_matches(|c| c == '-' || c == '.').to_string();
+    if n.is_empty() { "image".into() } else { n }
+}
+
+pub fn import_image(file: &std::path::Path, s: &Settings, send: &dyn Fn(Msg)) -> Result<PathBuf, String> {
+    if !file.is_file() {
+        return Err(format!("{} is not a file", file.display()));
+    }
+    let file_name = file.file_name().map(|n| n.to_string_lossy().to_string()).ok_or("no file name")?;
+    let stem = folder_name(&file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    // A folder of its own, named after the file ("-2", "-3", … when taken).
+    let mut name = stem.clone();
+    let mut k = 2;
+    while s.folder.join(&name).exists() {
+        name = format!("{stem}-{k}");
+        k += 1;
+    }
+    let dir = s.folder.join(&name);
+    send(Msg::Stage(format!("Opening {file_name} as the project {name}")));
+    let mut p = Project::new(&name);
+    // The original, as it came; beside pass 1's TIFF, which takes "<name>.tif".
+    let kept = if file_name == p.pass_file(1) {
+        let ext = file.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+        format!("{name}-original.{ext}")
+    } else {
+        file_name.clone()
+    };
+    let mut pc = PhotoCraft::connect_or_launch()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let made = (|| -> Result<String, String> {
+        let original = dir.join(&kept);
+        std::fs::copy(file, &original).map_err(|e| format!("copying {} into {}: {e}", file.display(), dir.display()))?;
+        send(Msg::Log(format!("Copied {} to {}", file.display(), original.display())));
+        // The picture as 16-bit RGB: an RGB TIFF inSANE reads directly (its own scans, with their
+        // infrared), anything else decoded by PhotoCraft and exported flat.
+        let raw = match tiff::read_raw16(&original) {
+            Ok(r) if r.samples >= 3 => r,
+            _ => {
+                send(Msg::Stage(format!("Reading {file_name} with PhotoCraft")));
+                let doc = pc.open(&original).map_err(|e| format!("PhotoCraft could not open {file_name}: {e}"))?;
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                let exported = pc.export_base(&doc, &Base::Merged, MASK_LAYER, &format!("import-{stamp}.tif"));
+                let _ = pc.close_own(&doc);
+                let exported = exported?;
+                let r = tiff::read_raw16(&exported).map_err(|e| format!("{file_name}: {e}"));
+                let _ = std::fs::remove_file(&exported);
+                r?
+            }
+        };
+        send(Msg::Progress(0.4));
+        let (w, h, n) = (raw.width, raw.height, raw.samples);
+        // Grey (with or without alpha) becomes RGB; an alpha sample is left out (the export is flat).
+        let colour = if n >= 3 { 3 } else { 1 };
+        let plane = |c: usize| raw.plane(if colour == 3 { c } else { 0 });
+        let (r, g, b) = (plane(0), plane(1), plane(2));
+        let extra = |name: &str| raw.extra_names.iter().position(|x| x == name).map(|i| raw.plane(3 + i));
+        let (ir, score) = if colour == 3 { (extra("Infrared"), extra(DUST_SCORE)) } else { (None, None) };
+        let dpi = raw.dpi.filter(|d| *d > 1.0).unwrap_or(300.0);
+        let description = format!("Imported from {file_name}{}", raw.description.as_deref().map(|d| format!("; {d}")).unwrap_or_default());
+        let pass_file = dir.join(p.pass_file(1));
+        write_pass(&pass_file, &r, &g, &b, ir.as_ref(), score.as_ref(), raw.icc.as_deref(), dpi, description, raw.meta.clone())?;
+        let (ir_name, score_name) = Project::channel_names(1);
+        p.passes.push(project::Pass {
+            number: 1,
+            file: p.pass_file(1),
+            dpi: dpi.round() as u32,
+            exposure: None,
+            infrared: ir.is_some(),
+            ir_channels: [true; 3],
+            picture_out: score.is_some(),
+            profile: None,
+            orientation: project::Turn::default(),
+            size: [w, h],
+            scanned: raw.meta.scanned.clone(),
+            device: None,
+            group: None,
+            layer: None,
+            channels: project::Channels { infrared: ir.is_some().then_some(ir_name), dust_score: score.is_some().then_some(score_name) },
+            placement: None,
+            imported: Some(kept.clone()),
+        });
+        send(Msg::Progress(0.6));
+        build_document(&mut pc, &dir, &mut p)
+    })();
+    let doc = match made {
+        Ok(d) => d,
+        Err(e) => {
+            // Nothing half-made left behind: the folder holds only the copy and what was written here.
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    p.note(local_time("%Y-%m-%d %H:%M"), format!("Opened the image {}", file.display()));
+    p.save(&dir).map_err(|e| e.to_string())?;
+    send(Msg::Progress(0.85));
+    let (rgb, _, _) = project_preview(&dir, &p, 1800)?;
+    let [dw, dh] = p.document_size().unwrap_or(p.passes[0].size);
+    // No suggested crop: that looks for a slide's mount, which a photo does not have.
+    let (pw, ph, rgba) = preview(&rgb[0], &rgb[1], &rgb[2]);
+    send(Msg::Preview { w: pw, h: ph, rgba, full_w: dw, full_h: dh, frame: None });
+    send(Msg::Log(if p.passes[0].infrared {
+        format!("Project {name}: {dw} × {dh} px, with its infrared: build the mask from it on the Mask tab")
+    } else {
+        format!("Project {name}: {dw} × {dh} px. No infrared: paint the damage on the Mask tab (Create mask), then Remove dust")
+    }));
+    send(Msg::Opened { name: doc, dpi: p.passes[0].dpi });
+    send(Msg::Project(dir.clone(), p));
+    send(Msg::Progress(1.0));
     Ok(dir)
 }
 
@@ -639,7 +774,7 @@ const LARGE_PIXELS: u64 = 25_000_000;
 
 /// Layers a file-based change can stand in for: they are made again after reopening.
 fn rebuildable(l: &insane_photocraft::LayerInfo) -> bool {
-    l.is_mask_layer() || l.name == SCAN_LAYER || l.name == "Background" || insane_photocraft::is_view_layer(&l.name) || (l.group && l.name.starts_with("Pass "))
+    l.is_mask_layer() || l.name == SCAN_LAYER || l.name == IMAGE_LAYER || l.name == "Background" || insane_photocraft::is_view_layer(&l.name) || (l.group && l.name.starts_with("Pass "))
 }
 
 /// The project step for a geometry change on a document of `size`.
@@ -740,9 +875,10 @@ pub fn spawn_geometry(document: Option<String>, dir: Option<PathBuf>, g: tiff::G
                     }
                     pc.close_own(&doc)?;
                     let opened = pc.open(&work);
+                    let layer_name = if p.is_imported() { IMAGE_LAYER } else { SCAN_LAYER };
                     let opened = opened.and_then(|o| {
-                        pc.name_background(&o, SCAN_LAYER)?;
-                        let scan = pc.layers(&o)?.into_iter().find(|l| l.1 == SCAN_LAYER).map(|l| l.0).ok_or("the scan layer is missing")?;
+                        pc.name_background(&o, layer_name)?;
+                        let scan = pc.layers(&o)?.into_iter().find(|l| l.1 == layer_name).map(|l| l.0).ok_or("the scan layer is missing")?;
                         let group = pc.group_layer(&o, &scan, &p.passes[0].label(), PASS_COLOR)?;
                         let o = pc.save_as(&o, &d.join(p.document()))?;
                         p.passes[0].group = PhotoCraft::id_of(&group);
@@ -1536,6 +1672,9 @@ fn run(s: &Settings, target: &ScanTarget, prescan: Option<HeldPrescan>, cancel: 
             if p.passes.is_empty() {
                 return Err(format!("{} has no first scan to add to", dir.display()));
             }
+            if p.is_imported() {
+                return Err(format!("{} is an imported image: there is no slide to rescan into it. New scan makes a project of a scan", p.name));
+            }
             dir.clone()
         }
     };
@@ -1613,6 +1752,7 @@ pub fn new_project(s: &Settings, dir: &std::path::Path, name: &str, d: &pipeline
         layer: None,
         channels: project::Channels { infrared: d.infrared.is_some().then_some(ir), dust_score: d.dust_score.is_some().then_some(score) },
         placement: None,
+        imported: None,
     });
     keep_prescan(dir, &mut p, prescan, send);
     let label = p.passes[0].label();
@@ -1636,9 +1776,16 @@ pub fn new_project(s: &Settings, dir: &std::path::Path, name: &str, d: &pipeline
 /// is open and unchanged on disk). Records the ids. Returns the document's name.
 fn build_document(pc: &mut PhotoCraft, dir: &std::path::Path, p: &mut Project) -> Result<String, String> {
     let first = p.passes.first().cloned().ok_or("the project has no scan")?;
+    if pc.document_names()?.contains(&p.document()) {
+        return Err(format!(
+            "PhotoCraft has a document named {} open already (from a project folder that was moved or deleted?): close it there, then try again",
+            p.document()
+        ));
+    }
+    let layer_name = if first.imported.is_some() { IMAGE_LAYER } else { SCAN_LAYER };
     let doc = pc.open(&dir.join(&first.file))?;
-    pc.name_background(&doc, SCAN_LAYER)?;
-    let scan = pc.layers(&doc)?.into_iter().find(|l| l.1 == SCAN_LAYER).map(|l| l.0).ok_or("the scan layer is missing")?;
+    pc.name_background(&doc, layer_name)?;
+    let scan = pc.layers(&doc)?.into_iter().find(|l| l.1 == layer_name).map(|l| l.0).ok_or("the scan layer is missing")?;
     let group = pc.group_layer(&doc, &scan, &first.label(), PASS_COLOR)?;
     let doc = pc.save_as(&doc, &dir.join(p.document()))?;
     if let Some(f) = p.pass_mut(1) {
@@ -1686,7 +1833,7 @@ fn refresh_ids(pc: &mut PhotoCraft, doc: &str, dir: &std::path::Path, p: &mut Pr
         }
         if !has(pass.layer) {
             let g = pass.group;
-            let found = layers.iter().find(|l| l.pixels && l.name == SCAN_LAYER && l.parent.as_ref().and_then(PhotoCraft::id_of) == g);
+            let found = layers.iter().find(|l| l.pixels && (l.name == SCAN_LAYER || l.name == IMAGE_LAYER) && l.parent.as_ref().and_then(PhotoCraft::id_of) == g);
             let id = found.and_then(|l| PhotoCraft::id_of(&l.id));
             if id != pass.layer {
                 pass.layer = id;
@@ -1793,6 +1940,7 @@ pub fn rescan(s: &Settings, dir: &std::path::Path, d: &pipeline::Developed, sc: 
         layer: PhotoCraft::id_of(&layer),
         channels: project::Channels { infrared: ir.is_some().then_some(ir_name), dust_score: score.is_some().then_some(score_name) },
         placement: Some(placed.placement.clone()),
+        imported: None,
     };
     let group = pc.group_layer(&doc, &layer, &pass.label(), PASS_COLOR)?;
     pass.group = PhotoCraft::id_of(&group);

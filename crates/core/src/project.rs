@@ -93,6 +93,10 @@ pub struct Pass {
     pub channels: Channels,
     /// For a rescan: how it was placed.
     pub placement: Option<Placement>,
+    /// For an imported image (not scanned here): the original's file name in the project
+    /// folder, kept as it came.
+    #[serde(default)]
+    pub imported: Option<String>,
 }
 
 fn all_lines() -> [bool; 3] {
@@ -104,8 +108,11 @@ fn yes() -> bool {
 }
 
 impl Pass {
-    /// "Pass 2 — 3600 dpi, 150%".
+    /// "Pass 2 — 3600 dpi, 150%", or "Image — photo.jpg" for an imported image.
     pub fn label(&self) -> String {
+        if let Some(name) = &self.imported {
+            return format!("Image — {name}");
+        }
         let mut t = format!("Pass {} — {} dpi", self.number, self.dpi);
         if let Some(e) = self.exposure {
             t += &format!(", {e}%");
@@ -251,6 +258,11 @@ impl Project {
     /// The pass whose group is `group` (a layer id).
     pub fn pass_of_group(&self, group: u64) -> Option<&Pass> {
         self.passes.iter().find(|p| p.group == Some(group))
+    }
+
+    /// An imported image's project (no slide to rescan).
+    pub fn is_imported(&self) -> bool {
+        self.passes.first().is_some_and(|p| p.imported.is_some())
     }
 
     /// The document's size now: pass 1's, through the geometry steps.
@@ -430,6 +442,7 @@ mod tests {
             layer: None,
             channels: Channels::default(),
             placement: None,
+            imported: None,
         });
         let f = Frame { cx: 30.0, cy: 25.0, w: 40.0, h: 30.0, angle: -2.0 };
         let c = crop_upright(&p, &f);

@@ -11,6 +11,9 @@
 //!   e2e project <project>                      open a project; print its passes and the document
 //!   e2e passwork <project> <pass>              crop (first time), mask and LaMa in one pass
 //!   e2e adopt <scan.tif>                       make a loose scan a project
+//!   e2e import <image>                         open an image as a new project
+//!   e2e importfix <image> <x> <y> <w> <h>      import, then LaMa on the image's pass inside that
+//!                                              rectangle (the selection as the mask)
 //! The projects folder: $E2E_PROJECTS (default ~/Pictures/Scans).
 //! Pictures and files go to $E2E_OUT (default: the current folder).
 #[allow(dead_code)]
@@ -137,7 +140,12 @@ fn print_project(dir: &std::path::Path) {
 fn print_tree(pc: &mut PhotoCraft, doc: &str) {
     let src = pc.fill_sources(doc).unwrap();
     for l in &src.layers {
-        let depth = if l.parent.is_some() { "    " } else { "" };
+        let mut depth = String::new();
+        let mut parent = l.parent.clone();
+        while let Some(p) = parent {
+            depth += "    ";
+            parent = src.layers.iter().find(|x| x.id == p).and_then(|x| x.parent.clone());
+        }
         println!("  {depth}{} {:?}{}{}{}", l.id, l.name, if l.group { " [group]" } else { "" }, if l.has_mask { " [mask]" } else { "" }, if l.visible { "" } else { " (hidden)" });
     }
     println!("  channels: {:?}", src.channels);
@@ -376,6 +384,41 @@ fn main() -> Result<(), String> {
             }
             print_project(&dir);
             print_tree(&mut pc, &doc);
+        }
+        "import" | "importfix" => {
+            let file = PathBuf::from(&a[2]);
+            job::spawn_import(file.clone(), settings(1800, 100, "import"), tx.clone(), || {});
+            let s = wait(&rx, "import", |m| matches!(m, Msg::Done(_) | Msg::Failed(_)));
+            if s.failed.is_some() {
+                return Err("import failed".into());
+            }
+            if let Some((w, h, rgba, fw, fh, f)) = &s.preview {
+                ppm(&out().join("import-preview.ppm"), *w, *h, rgba);
+                println!("preview {w}x{h} of {fw}x{fh}, frame {f:?}");
+            }
+            let (doc, _) = s.opened.ok_or("not opened")?;
+            let dir = std::fs::read_dir(projects()).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("project.json").is_file()).max_by_key(|p| std::fs::metadata(p.join("project.json")).and_then(|m| m.modified()).ok()).unwrap();
+            print_project(&dir);
+            let mut pc = PhotoCraft::connect_or_launch()?;
+            print_tree(&mut pc, &doc);
+            if a[1] == "importfix" {
+                let n = |i: usize| a[i].parse::<u64>().unwrap();
+                pc.activate(&doc)?;
+                pc.run("select.rect", serde_json::json!({ "x": n(3), "y": n(4), "width": n(5), "height": n(6), "antiAlias": false }))?;
+                let p = insane_core::project::Project::load(&dir).unwrap();
+                let pass = job::pass_ctx(&dir, &p, 1).ok_or("no pass")?;
+                let src = pc.fill_sources(&doc)?;
+                let base: Vec<serde_json::Value> = src.layers.iter().filter(|l| l.pixels && !l.is_mask_layer() && l.parent.as_ref() == Some(&pass.group)).map(|l| l.id.clone()).collect();
+                job::spawn_removal(job::Fill { document: doc.clone(), base: Base::Layers(base), masks: vec![MaskSource::Selection], into: None, name: String::new(), pass: Some(pass) }, tx.clone(), || {});
+                let s = wait(&rx, "lama", |m| matches!(m, Msg::Done(_) | Msg::Failed(_)));
+                if s.failed.is_some() {
+                    return Err("removal failed".into());
+                }
+                let _ = pc.run("select.deselect", serde_json::json!({}));
+                let shot = pc.export_base(&doc, &Base::Merged, job::MASK_LAYER, "importfix-after.tif")?;
+                println!("after: {}", shot.display());
+                print_tree(&mut pc, &doc);
+            }
         }
         "adopt" => {
             job::spawn_adopt(PathBuf::from(&a[2]), settings(1800, 100, "adopt"), tx, || {});

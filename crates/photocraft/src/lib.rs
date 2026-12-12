@@ -1527,6 +1527,14 @@ impl PhotoCraft {
         let _ = self.activate(target);
         let id = r?;
         closed?;
+        // A copy lands inside the top layer when that is an open group (another pass): move it
+        // up beside the passes, at the top level.
+        let layers = self.fill_sources(target)?.layers;
+        if layers.iter().any(|l| l.id == id && l.parent.is_some()) {
+            if let Some(top) = layers.iter().find(|l| l.parent.is_none()).map(|l| l.id.clone()) {
+                self.run("layer.moveTo", json!({ "layer": id.clone(), "target": top, "position": "above" }))?;
+            }
+        }
         // The copied channels' overlays hidden, as a scan's own are.
         for (_, to) in channels {
             let _ = self.run("channel.setVisible", json!({ "channel": to, "visible": false }));

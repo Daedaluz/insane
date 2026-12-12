@@ -18,6 +18,7 @@ use craft_ui::runtime::frame::FrameInput;
 use craft_ui::shell::app::{AppSpec, ShellApp};
 use egui::{Context, TextureHandle, Ui};
 
+use craft_host::Files as _;
 use crop_ui::CropEdit;
 use insane_core::frame::Frame;
 use insane_core::project::{self, Project, Saved};
@@ -74,6 +75,24 @@ enum Tab {
     Settings,
 }
 
+/// No parent window for the file picker (the shell does not hand one out): it opens on its own.
+struct NoWindow;
+
+impl raw_window_handle::HasWindowHandle for NoWindow {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for NoWindow {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+/// The image types Open an image offers (PhotoCraft opens more: "All files" takes them).
+const IMAGE_TYPES: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp", "heic", "heif", "avif", "bmp", "gif", "psd", "psb", "exr", "jxl", "dng", "cr2", "nef", "arw", "pcraft"];
+
 /// Which pass of a project's document the Mask and Dust tabs work on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PassChoice {
@@ -119,6 +138,10 @@ struct App {
     /// The saved settings, and the Settings tab's folder field.
     config: config::Config,
     folder_edit: String,
+    /// The native file picker, and the Open an image pick waiting for its answer.
+    files: craft_dialogs::service::FileService,
+    panels: craft_dialogs::service::FilePanels,
+    pick: Option<craft_host::PickId>,
     /// The last scan's document in PhotoCraft and its resolution.
     last_doc: Option<String>,
     last_dpi: Option<u32>,
@@ -168,6 +191,8 @@ impl App {
         let (side_tx, side_rx) = channel();
         let repaint = ctx.clone();
         job::spawn_devices(side_tx.clone(), move || repaint.request_repaint());
+        let wake = ctx.clone();
+        let (files, panels) = craft_dialogs::service::FileService::new(craft_host::Wake::new(move || wake.request_repaint()));
         App {
             tab: Tab::Scan,
             devices: None,
@@ -205,6 +230,9 @@ impl App {
             pass_choice: PassChoice::Auto,
             folder_edit: folder.display().to_string(),
             config,
+            files,
+            panels,
+            pick: None,
             last_doc: None,
             last_dpi: None,
             side: (side_tx, side_rx),
@@ -378,6 +406,48 @@ impl App {
         self.running = Some((Arc::new(AtomicBool::new(false)), rx));
     }
 
+    /// Opens an image file (a photo, a scan from elsewhere) as a new project, to repair it.
+    fn start_import(&mut self, file: PathBuf) {
+        if self.running.is_some() {
+            self.log.push(format!("Busy: open {} when this is done", file.display()));
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        self.log.clear();
+        self.progress = 0.0;
+        self.removing = true; // keeps the next scan's name
+        self.quick = false;
+        job::spawn_import(file, self.settings.clone(), tx, move || ctx.request_repaint());
+        self.running = Some((Arc::new(AtomicBool::new(false)), rx));
+    }
+
+    /// Files dropped on the window: a project folder opens; an image opens as a new project.
+    fn take_dropped(&mut self) {
+        let dropped: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let Some(first) = dropped.into_iter().next() else { return };
+        let dir = if first.is_dir() { Some(first.clone()) } else { first.parent().filter(|d| project::is_project(d)).map(|d| d.to_path_buf()) };
+        match dir.filter(|d| project::is_project(d)) {
+            Some(d) if self.running.is_none() => self.start_open(Saved::Project(d), false),
+            Some(_) => self.log.push("Busy: open the project when this is done".into()),
+            None if first.is_file() => self.start_import(first),
+            None => self.log.push(format!("{} is not a project folder or an image", first.display())),
+        }
+    }
+
+    /// The picker's answer, when it has come.
+    fn take_pick(&mut self) {
+        self.panels.pump(None::<&NoWindow>);
+        let Some(id) = self.pick else { return };
+        let Some(answer) = self.files.take_answer(id) else { return };
+        self.pick = None;
+        if let craft_host::Picked::Paths(paths) = answer {
+            if let Some(p) = paths.into_iter().next() {
+                self.start_import(p);
+            }
+        }
+    }
+
     /// Open: a project (or a loose scan from before projects) from the projects folder.
     fn open_controls(&mut self, ui: &mut Ui) {
         let busy = self.running.is_some();
@@ -435,6 +505,19 @@ impl App {
             }
         });
         ui.label(egui::RichText::new(format!("From the projects folder, {} (Settings)", self.settings.folder.display())).small());
+        ui.add_space(8.0);
+        if ui
+            .add_enabled(!busy && self.pick.is_none(), egui::Button::new("Open an image…"))
+            .on_hover_text("A photo or a scan from elsewhere, to repair: it becomes a project (the original copied in as it is), painted masks and Remove dust work on it. Or drop the file on this window")
+            .clicked()
+        {
+            let request = craft_host::PickRequest::open("image")
+                .title("Open an image to repair")
+                .filter("Images", IMAGE_TYPES)
+                .filter("All files", &["*"])
+                .default_directory(home().join("Pictures"));
+            self.pick = Some(self.files.pick(request));
+        }
         ui.add_space(12.0);
     }
 
@@ -1247,6 +1330,7 @@ impl App {
     /// The current project, in one line.
     fn project_line(&self, ui: &mut Ui) {
         let text = match &self.project {
+            Some((_, p)) if p.is_imported() => format!("Project: {} — the image {}", p.name, p.passes[0].imported.clone().unwrap_or_default()),
             Some((_, p)) => format!(
                 "Project: {} — {} pass{}{}",
                 p.name,
@@ -1463,7 +1547,9 @@ impl App {
                         t
                     }
                 };
-                if ui.add_enabled(!busy && self.project.is_some(), egui::Button::new("Rescan").min_size([100.0, 30.0].into())).on_hover_text(rescan_note).on_disabled_hover_text("Open a project first: a rescan is added to it").clicked() {
+                let imported = self.project.as_ref().is_some_and(|(_, p)| p.is_imported());
+                let rescan_note = if imported { "This project is an imported image: there is no slide to rescan into it".to_string() } else { rescan_note };
+                if ui.add_enabled(!busy && self.project.is_some() && !imported, egui::Button::new("Rescan").min_size([100.0, 30.0].into())).on_hover_text(rescan_note).on_disabled_hover_text(if imported { "This project is an imported image: there is no slide to rescan into it" } else { "Open a project first: a rescan is added to it" }).clicked() {
                     self.start(true);
                 }
             }
@@ -1633,6 +1719,8 @@ impl ShellApp for App {
     }
 
     fn logic(&mut self, _ctx: &Context) {
+        self.take_dropped();
+        self.take_pick();
         self.poll();
     }
 
@@ -1670,7 +1758,7 @@ impl ShellApp for App {
 
 fn main() {
     let spec = AppSpec::new("se.daedaluz.insane", "inSANE (LaMa)", Defaults::new([1100.0, 720.0], [760.0, 480.0]));
-    // insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif]
+    // insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif | IMAGE]
     let mut tab = Tab::Scan;
     let mut photocraft = true;
     let mut open = None;
@@ -1687,7 +1775,7 @@ fn main() {
             }
             "--no-photocraft" => photocraft = false,
             "-h" | "--help" => {
-                println!("usage: insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif]");
+                println!("usage: insane [--tab scan|mask|dust|settings] [--no-photocraft] [PROJECT-FOLDER | SCAN.tif | IMAGE]");
                 return;
             }
             p => open = Some(PathBuf::from(p)),
@@ -1705,12 +1793,19 @@ fn main() {
         if let Some(p) = open {
             // A project folder (or its project.json or document), else a scan file.
             let dir = if p.is_dir() { Some(p.clone()) } else { p.parent().filter(|d| project::is_project(d)).map(|d| d.to_path_buf()) };
-            let what = match dir.filter(|d| project::is_project(d)) {
-                Some(d) => Saved::Project(d),
-                None => Saved::LooseScan(p),
-            };
-            app.open_choice = Some(what.clone());
-            app.start_open(what, false);
+            let tiff = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("tif") || x.eq_ignore_ascii_case("tiff"));
+            match dir.filter(|d| project::is_project(d)) {
+                Some(d) => {
+                    app.open_choice = Some(Saved::Project(d.clone()));
+                    app.start_open(Saved::Project(d), false);
+                }
+                // An inSANE scan from before projects opens as it is; any other image is a new project.
+                None if tiff && insane_core::tiff::read_raw16(&p).is_ok_and(|r| r.samples >= 3) => {
+                    app.open_choice = Some(Saved::LooseScan(p.clone()));
+                    app.start_open(Saved::LooseScan(p), false);
+                }
+                None => app.start_import(p),
+            }
         }
         app
     }) {
